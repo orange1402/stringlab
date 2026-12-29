@@ -728,8 +728,8 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 <Repeat className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">1. 重聽這段（疊拍抓趕拍）</h3>
-                <p className="text-[11px] text-slate-400">把剛才這幾小節反覆播，一聽就懂問題</p>
+                <h3 className="text-sm font-bold text-white">1. 重聽這段</h3>
+                <p className="text-[11px] text-slate-400">反覆試聽這幾小節</p>
               </div>
             </div>
 
@@ -755,9 +755,9 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 className="mt-0.5 accent-amber-400"
               />
               <div>
-                <div className="font-semibold text-amber-300">疊加穩定拍點聲（{metroBpm} BPM）</div>
+                <div className="font-semibold text-amber-300">疊加穩定拍點（{metroBpm} BPM）</div>
                 <div className="mt-0.5 text-[11px] text-slate-400">
-                  在自己的錄音上疊出穩定拍點，立刻聽出哪一小節跑快或拖慢！
+                  對照穩定拍點聽出趕拍或拖拍
                 </div>
               </div>
             </label>
@@ -781,8 +781,8 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 <Radio className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">2. 大拍／留白節拍器</h3>
-                <p className="text-[11px] text-slate-400">減少拍點提醒，練出真正的內在脈動</p>
+                <h3 className="text-sm font-bold text-white">2. 留白節拍器</h3>
+                <p className="text-[11px] text-slate-400">減少拍點，練穩內在脈動</p>
               </div>
             </div>
 
@@ -884,9 +884,9 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 <AudioWaveform className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">3. 定格對音（偏高／偏低指示）</h3>
+                <h3 className="text-sm font-bold text-white">3. 定格對音</h3>
                 <p className="text-[11px] text-slate-400">
-                  拉到問題音煞車停 3 秒，看要往哪微調（A4={referenceA4}Hz）
+                  長音停 3 秒測音準（A4={referenceA4}Hz）
                 </p>
               </div>
             </div>
@@ -910,13 +910,13 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 >
                   {cents === null
                     ? tunerOn
-                      ? '請定格拉出長音'
-                      : '點擊下方開啟測音'
+                      ? '請拉出長音'
+                      : '開啟測音'
                     : isInTune
                     ? '準 ✓'
                     : cents > 0
-                    ? `偏高 +${Math.round(cents)}c（微降）`
-                    : `偏低 ${Math.round(cents)}c（微升）`}
+                    ? `偏高 +${Math.round(cents)}c`
+                    : `偏低 ${Math.round(cents)}c`}
                 </span>
               </div>
 
@@ -933,9 +933,9 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 )}
               </div>
               <div className="mt-1 flex justify-between text-[10px] text-slate-500">
-                <span>偏低（往琴橋微推）</span>
+                <span>偏低 · 往琴橋</span>
                 <span className="text-emerald-400">準</span>
-                <span>偏高（往琴頭微退）</span>
+                <span>偏高 · 往琴頭</span>
               </div>
             </div>
 
@@ -1008,10 +1008,10 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
           <div>
             <h3 className="flex items-center gap-2 text-base font-bold text-white">
               <Trophy className="h-5 w-5 text-amber-400" />
-              練完「{rangeLabel}」了嗎？再錄一次 PK！
+              練完了嗎？再錄一次 PK
             </h3>
             <p className="mt-0.5 text-xs text-slate-400">
-              關掉節拍器、看呼吸自然再拉一遍這幾小節，馬上聽「練習前 vs. 練習後」確認改好了沒！
+              關節拍器再拉一遍「{rangeLabel}」，立即對比練習前後。
             </p>
           </div>
 
@@ -1031,7 +1031,7 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                   ) : (
                     <>
                       <Mic className="h-4 w-4" />
-                      <span>🎙️ 再錄一次這段 PK</span>
+                      <span>再錄一次 PK</span>
                     </>
                   )}
                 </button>
@@ -1056,7 +1056,7 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
                 className="flex items-center gap-2 rounded-2xl bg-rose-600 px-6 py-3 text-sm font-bold text-white animate-pulse cursor-pointer"
               >
                 <Square className="h-4 w-4 fill-current" />
-                <span className="font-mono-num">停止並看 PK 結果（{formatTime(recSec)}）</span>
+                <span className="font-mono-num">停止並看 PK（{formatTime(recSec)}）</span>
               </button>
             )}
           </div>

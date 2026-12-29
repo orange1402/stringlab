@@ -80,7 +80,7 @@ export const StickyTransportBar: React.FC = () => {
   const clampedT = Math.max(minT, Math.min(maxT, snap.currentTime));
 
   return (
-    <div className="border-t border-slate-800/80 bg-[#0b101b]/95 px-4 py-2 backdrop-blur-md md:px-6">
+    <div className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b101b]/95 px-4 py-2 backdrop-blur-md shadow-md shadow-black/30 no-print">
       <div className="mx-auto flex max-w-[1380px] items-center gap-2.5 sm:gap-3">
         {/* Big High-Contrast Pinned Play / Pause Button */}
         <button
