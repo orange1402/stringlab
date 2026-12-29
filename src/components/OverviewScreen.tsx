@@ -345,7 +345,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
                     title="若反覆處游標略有偏差，點一下再點譜上目前聽到的那一小節即可對齊"
                   >
                     <Crosshair className="h-3.5 w-3.5" />
-                    <span>{calibrateMode ? '請點現在聽到的那一小節' : '點小節對齊'}</span>
+                    <span>{calibrateMode ? '請點目前小節' : '點小節對齊'}</span>
                   </button>
                 ) : (
                   <>
@@ -409,7 +409,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
                   <div ref={waveContainerRef} className="w-full" />
                 </div>
                 <p className="text-center text-xs text-slate-400">
-                  點選右側任一段落即可開始練習；補上傳 MusicXML 樂譜即可在五線譜上直接定位小節。
+                  點右側段落開始練習；上傳 MusicXML 可同步五線譜。
                 </p>
               </div>
             )}
@@ -420,7 +420,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         <div className="space-y-3 lg:col-span-5">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-sm font-bold text-slate-100">
-              今天最該先修的 {analysis.missions.length} 個練習段落
+              今日重點段落（{analysis.missions.length}）
             </h3>
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono-num text-xs font-semibold text-emerald-300">
               已改好 {doneCount} / {analysis.missions.length}
@@ -515,8 +515,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         windowEnd={analysis.metrics.duration}
         currentTime={currentTime}
         isPlaying={isPlaying}
-        title="整首頻率音準 × 節奏拍點 視覺化比對"
-        subtitle="一眼看懂哪幾小節偏高／偏低或趕拍／拖拍；滑鼠移過看實測 Hz 與拍點毫秒差，點一下立刻跳播試聽"
+        title="整首頻率 × 節奏比對"
+        subtitle="滑過看數值，點偏差處直接跳播"
         onSeek={seekTo}
       />
     </div>

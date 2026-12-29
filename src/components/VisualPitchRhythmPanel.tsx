@@ -137,8 +137,8 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
   windowEnd,
   currentTime,
   isPlaying,
-  title = '頻率音準 × 節奏拍點 視覺化比對',
-  subtitle = '滑鼠移過或點一下任一紅／藍異常點，立刻檢視頻率與拍點偏差並跳轉試聽',
+  title = '頻率 × 節奏比對',
+  subtitle = '滑過看數值，點偏差處試聽',
   onSeek,
 }) => {
   const [activeTab, setActiveTab] = useState<DiagTab>('dual');
@@ -580,7 +580,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       ctx.textBaseline = 'top';
       ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
       ctx.fillText(
-        `頻率音準比對（A4=${analysis.referenceA4} · ${analysis.temperament === 'just' ? '純律' : '十二平均律'}）`,
+        `頻率音準（A4=${analysis.referenceA4} · ${analysis.temperament === 'just' ? '純律' : '平均律'}）`,
         PAD_L + 6,
         topY + 4
       );
@@ -672,7 +672,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-          '此段落為多聲部濃密和弦（無單一主旋律音高），請改用「定格對音」逐聲部疊入檢查',
+          '多聲部濃密和弦（請用「定格對音」逐聲部檢查）',
           PAD_L + plotW / 2,
           topY + bandH / 2
         );
@@ -859,7 +859,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       ctx.textBaseline = 'top';
       ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
       ctx.fillText(
-        `節奏與拍點比對（綠點貼線＝穩拍 · 橘點偏左＝趕拍 · 藍點偏右＝拖拍）`,
+        '節奏拍點（綠穩 · 橘趕 · 藍拖）',
         PAD_L + 6,
         topY + 2
       );
@@ -1018,26 +1018,35 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         </div>
       </div>
 
-      {/* Live Numerical Inspector Strip (Fixed min-height prevents layout jitter while scrubbing!) */}
-      <div className="mb-2.5 flex min-h-[38px] flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-[#090d16] px-3 py-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="flex items-center gap-1 font-mono-num font-bold text-amber-300">
+      {/* Live Numerical Inspector Strip: Option 1 concise single-line rows (zero wrap jitter, always keeps both Pitch + Rhythm!) */}
+      <div className="mb-2.5 space-y-1 rounded-xl border border-slate-800/90 bg-[#090d16] px-3 py-2 font-mono-num text-[11px]">
+        {/* Row 1: Position + Summary Pills */}
+        <div className="flex h-5 items-center justify-between gap-2 overflow-hidden">
+          <span className="flex shrink-0 items-center gap-1 font-bold text-amber-300 whitespace-nowrap">
             <Crosshair className="h-3.5 w-3.5" />
-            {inspection.measureNumber !== null ? `第 ${inspection.measureNumber} 小節 · ` : ''}
+            {inspection.measureNumber !== null ? `m.${inspection.measureNumber} · ` : ''}
             {formatTimePrecise(inspectTime)}
           </span>
-
-          {/* Pitch / Frequency Readout */}
-          {inspection.pitch && inspection.pitch.cents !== null && inspection.pitch.freq !== null ? (
-            <span className="font-mono-num text-slate-200">
-              <strong className="text-white">{inspection.pitch.noteName}</strong>：
-              <span className="text-slate-300">
-                實測 {inspection.pitch.freq.toFixed(1)} Hz
+          <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
+            {windowStats.inTunePct !== null && (
+              <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300 whitespace-nowrap">
+                準音 {windowStats.inTunePct}%
               </span>
-              {inspection.targetFreq !== null && (
-                <span className="text-slate-500"> / 標準 {inspection.targetFreq.toFixed(1)} Hz</span>
-              )}
-              {' → '}
+            )}
+            {windowStats.steadyBeatPct !== null && (
+              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300 whitespace-nowrap">
+                穩拍 {windowStats.steadyBeatPct}% (±{windowStats.avgTimingMs}ms)
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Pitch / Frequency (Option 1: Note · Hz · Direction +Cents, locked to 1 line) */}
+        <div className="h-5 leading-5 truncate whitespace-nowrap text-slate-200">
+          {inspection.pitch && inspection.pitch.cents !== null && inspection.pitch.freq !== null ? (
+            <>
+              <strong className="text-white">{inspection.pitch.noteName}</strong>
+              <span className="text-slate-400"> · {Math.round(inspection.pitch.freq)}Hz · </span>
               <strong
                 className={
                   Math.abs(inspection.pitch.cents) <= 8
@@ -1048,79 +1057,62 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
                 }
               >
                 {Math.abs(inspection.pitch.cents) <= 8
-                  ? `準 (${inspection.pitch.cents >= 0 ? '+' : ''}${inspection.pitch.cents.toFixed(1)}c)`
+                  ? `準 ${inspection.pitch.cents >= 0 ? '+' : ''}${Math.round(inspection.pitch.cents)}c`
                   : inspection.pitch.cents > 0
-                  ? `偏高 +${inspection.pitch.cents.toFixed(1)}c（微降）`
-                  : `偏低 ${inspection.pitch.cents.toFixed(1)}c（微升）`}
+                  ? `偏高 +${Math.round(inspection.pitch.cents)}c`
+                  : `偏低 ${Math.round(inspection.pitch.cents)}c`}
               </strong>
-            </span>
+            </>
           ) : (
             <span className="text-slate-400">
               {analysis.mode === 'ensemble' && inspection.harmPurity !== null
-                ? `和聲純淨度：${Math.round(inspection.harmPurity)} / 100${inspection.harmPurity < 72 ? '（泛音略毛躁）' : '（和聲貼合）'}`
-                : '頻率：無持續主音（休止／起音過渡）'}
+                ? `和聲純淨度 ${Math.round(inspection.harmPurity)} 分`
+                : '頻率：—'}
             </span>
           )}
-
-          {/* Rhythm / Timing Readout */}
-          <span className="font-mono-num text-slate-200">
-            節奏：
-            {inspection.isRit ? (
-              <span className="text-slate-400">樂譜漸慢（rit.）</span>
-            ) : inspection.driftPct !== null ? (
-              <strong
-                className={
-                  Math.abs(inspection.driftPct) <= 2.5
-                    ? 'text-emerald-400'
-                    : inspection.driftPct > 0
-                    ? 'text-orange-400'
-                    : 'text-sky-400'
-                }
-              >
-                {inspection.actualBpm ? `${inspection.actualBpm.toFixed(0)} BPM ` : ''}
-                {Math.abs(inspection.driftPct) <= 2.5
-                  ? '穩拍'
-                  : inspection.driftPct > 0
-                  ? `趕拍 +${inspection.driftPct.toFixed(1)}%`
-                  : `拖拍 ${inspection.driftPct.toFixed(1)}%`}
-              </strong>
-            ) : (
-              <span className="text-slate-400">基準 {Math.round(medianBpm)} BPM</span>
-            )}
-            {inspection.onset && (
-              <span className="ml-1.5 text-slate-400">
-                （拍點
-                <span
-                  className={
-                    Math.abs(inspection.onset.errMs) <= 30
-                      ? ' text-emerald-400'
-                      : inspection.onset.errMs < 0
-                      ? ' text-orange-400'
-                      : ' text-sky-400'
-                  }
-                >
-                  {Math.abs(inspection.onset.errMs) <= 30
-                    ? ` 準 ±${Math.round(Math.abs(inspection.onset.errMs))}ms`
-                    : inspection.onset.errMs < 0
-                    ? ` 提早 ${Math.round(Math.abs(inspection.onset.errMs))}ms`
-                    : ` 延遲 +${Math.round(inspection.onset.errMs)}ms`}
-                </span>
-                ）
-              </span>
-            )}
-          </span>
         </div>
 
-        {/* Summary pills */}
-        <div className="flex items-center gap-2 font-mono-num text-[10px] text-slate-400">
-          {windowStats.inTunePct !== null && (
-            <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-              準音率 {windowStats.inTunePct}%
-            </span>
+        {/* Row 3: Rhythm / Timing (locked to 1 line) */}
+        <div className="h-5 leading-5 truncate whitespace-nowrap text-slate-200">
+          <span className="text-slate-400">節奏：</span>
+          {inspection.isRit ? (
+            <span className="text-slate-400">漸慢 (rit.)</span>
+          ) : inspection.driftPct !== null ? (
+            <strong
+              className={
+                Math.abs(inspection.driftPct) <= 2.5
+                  ? 'text-emerald-400'
+                  : inspection.driftPct > 0
+                  ? 'text-orange-400'
+                  : 'text-sky-400'
+              }
+            >
+              {inspection.actualBpm ? `${Math.round(inspection.actualBpm)} BPM ` : ''}
+              {Math.abs(inspection.driftPct) <= 2.5
+                ? '穩拍'
+                : inspection.driftPct > 0
+                ? `趕拍 +${Math.round(inspection.driftPct)}%`
+                : `拖拍 ${Math.round(inspection.driftPct)}%`}
+            </strong>
+          ) : (
+            <span className="text-slate-400">基準 {Math.round(medianBpm)} BPM</span>
           )}
-          {windowStats.steadyBeatPct !== null && (
-            <span className="rounded bg-amber-500/10 px-2 py-0.5 text-amber-300">
-              穩拍率 {windowStats.steadyBeatPct}%（平均 ±{windowStats.avgTimingMs}ms）
+          {inspection.onset && (
+            <span
+              className={
+                Math.abs(inspection.onset.errMs) <= 30
+                  ? ' text-emerald-400'
+                  : inspection.onset.errMs < 0
+                  ? ' text-orange-400'
+                  : ' text-sky-400'
+              }
+            >
+              {' '}
+              ({Math.abs(inspection.onset.errMs) <= 30
+                ? `±${Math.round(Math.abs(inspection.onset.errMs))}ms`
+                : inspection.onset.errMs < 0
+                ? `${Math.round(inspection.onset.errMs)}ms`
+                : `+${Math.round(inspection.onset.errMs)}ms`})
             </span>
           )}
         </div>
@@ -1162,7 +1154,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         <div className="flex flex-wrap items-center gap-1.5">
           {hotspots.length > 0 ? (
             <>
-              <span className="text-slate-400">點一下直接試聽偏差處：</span>
+              <span className="text-slate-400">點偏差處試聽：</span>
               {hotspots.map((hp) => {
                 const style =
                   hp.kind === 'sharp'
@@ -1190,7 +1182,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
             </>
           ) : (
             <span className="text-emerald-300">
-              ✓ 此區間頻率與拍點都相當穩定，點圖表任意處可直接跳轉重聽
+              ✓ 此區間頻率與拍點穩定，點圖任意處可跳播
             </span>
           )}
         </div>

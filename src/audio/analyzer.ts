@@ -406,8 +406,8 @@ function buildPracticeMissions(params: {
           category: 'tempo',
           severity: Math.abs(avgDrift) >= 5.0 ? 'high' : 'medium',
           title: isRushing
-            ? `趕拍（比基準快 +${Math.abs(avgDrift).toFixed(1)}%）`
-            : `拖拍（比基準慢 -${Math.abs(avgDrift).toFixed(1)}%）`,
+            ? `趕拍（+${Math.abs(avgDrift).toFixed(1)}%）`
+            : `拖拍（-${Math.abs(avgDrift).toFixed(1)}%）`,
           reason: isRushing
             ? `這幾小節速度越拉越急（+${Math.abs(avgDrift).toFixed(1)}%），容易把後面的音擠在一起。`
             : `這幾小節速度往後掉了 ${Math.abs(avgDrift).toFixed(1)}%，拍子推不動。`,
@@ -444,10 +444,10 @@ function buildPracticeMissions(params: {
       if (absCentsAvg !== null && signedCentsAvg !== null && (absCentsAvg >= 8.5 || avgScorePitch < 76)) {
         const dirTitle =
           signedCentsAvg >= 4
-            ? `音準偏高（平均 +${Math.round(signedCentsAvg)} cents）`
+            ? `音準偏高（+${Math.round(signedCentsAvg)}c）`
             : signedCentsAvg <= -4
-            ? `音準偏低（平均 ${Math.round(signedCentsAvg)} cents）`
-            : `音準浮動（平均偏差 ±${Math.round(absCentsAvg)} cents）`;
+            ? `音準偏低（${Math.round(signedCentsAvg)}c）`
+            : `音準浮動（±${Math.round(absCentsAvg)}c）`;
         const adjustHint =
           signedCentsAvg >= 4
             ? '拉到這段高音／換把落點時煞車定格 3 秒，把手指微往琴頭方向退一點直到綠燈。'
@@ -496,8 +496,8 @@ function buildPracticeMissions(params: {
         const pitchDirHint =
           signedCentsAvg !== null && Math.abs(signedCentsAvg) >= 5
             ? signedCentsAvg > 0
-              ? `（高聲部偏高約 +${Math.round(signedCentsAvg)}c，需微降）`
-              : `（高聲部偏低約 ${Math.round(signedCentsAvg)}c，需微升）`
+              ? `（高聲部偏高 +${Math.round(signedCentsAvg)}c）`
+              : `（高聲部偏低 ${Math.round(signedCentsAvg)}c）`
             : '';
         const baseScore = clamp(Math.round(combined), 48, 84);
         candidates.push({
@@ -601,7 +601,7 @@ function buildPracticeMissions(params: {
           endMeasure: w.endMeasure,
           category: 'dynamics',
           severity: 'low',
-          title: '強弱對比偏平（層次可再拉開）',
+          title: '強弱對比偏平',
           reason: `這段音量落差僅 ${localRange.toFixed(1)} dB，強弱對比拉開後音樂張力會立體很多。`,
           practiceTip: '弱音刻意把弓點移近指板輕拉，漸強時靠近琴橋加快弓速，馬上做出明顯對比。',
           drillSteps: [

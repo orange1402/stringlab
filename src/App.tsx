@@ -573,7 +573,7 @@ export function App() {
           <div className="rounded-3xl border-2 border-dashed border-amber-400 bg-amber-500/10 px-12 py-10 text-center">
             <Upload className="mx-auto h-12 w-12 text-amber-400" />
             <p className="mt-3 text-lg font-bold text-amber-200">
-              放開滑鼠，立即載入錄音或 MusicXML 樂譜
+              放開載入錄音或樂譜
             </p>
           </div>
         </div>
@@ -602,8 +602,8 @@ export function App() {
         }}
       />
 
-      {/* Clean Shared-Screen Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0d111a]/95 backdrop-blur-md no-print">
+      {/* Top Navigation Bar (scrolls naturally so only the slim Play/Pause bar stays pinned!) */}
+      <header className="border-b border-slate-800/90 bg-[#0d111a] no-print">
         <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
           {/* Non-destructive brand header (never wipes active song on accidental tap!) */}
           <div className="flex items-center gap-2.5">
@@ -617,7 +617,7 @@ export function App() {
                   Visualizer
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">頻率音準 × 節奏拍點視覺化比對版</p>
+              <p className="text-[11px] text-slate-400">頻率 × 節奏視覺比對</p>
             </div>
             <a
               href={import.meta.env.PROD ? '../' : 'https://orange1402.github.io/stringlab/'}
@@ -884,10 +884,10 @@ export function App() {
             </div>
           </div>
         )}
-
-        {/* Always-Visible Pinned Play / Pause & Scrubber Strip */}
-        <StickyTransportBar />
       </header>
+
+      {/* Only the Slim Play/Pause & Scrubber Bar Stays Pinned at Top */}
+      <StickyTransportBar />
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1380px] px-4 py-5 md:px-6">
@@ -897,10 +897,10 @@ export function App() {
               <span className="h-3 w-3 rounded-full bg-rose-500 animate-ping" />
               <div>
                 <div className="text-sm font-bold text-rose-100">
-                  靜音待機收音中 — 請看呼吸自然起音！
+                  收音中 — 看呼吸直接起音
                 </div>
                 <div className="text-xs text-rose-200/80">
-                  前面有走動或講話聲都沒關係，停止後系統會自動從第一個音開始分析。
+                  開頭雜音會自動跳過，從第一個音開始分析。
                 </div>
               </div>
             </div>
@@ -909,7 +909,7 @@ export function App() {
               className="flex items-center gap-2 rounded-xl bg-rose-500 px-5 py-2.5 text-sm font-bold text-white hover:bg-rose-400 cursor-pointer"
             >
               <Square className="h-4 w-4 fill-current" />
-              <span className="font-mono-num">拉完了，停止並分析（{formatTime(mainRecSec)}）</span>
+              <span className="font-mono-num">停止並分析（{formatTime(mainRecSec)}）</span>
             </button>
           </div>
         )}
@@ -962,10 +962,10 @@ export function App() {
 
             <div className="mx-auto max-w-3xl rounded-3xl border border-slate-800 bg-gradient-to-b from-[#131926] to-[#0e131e] p-8 text-center shadow-2xl">
               <h2 className="text-2xl font-bold text-white">
-                錄下整首演奏，找出今天最該先修的 4–8 小節
+                錄下整首，找出最該先修的 4–8 小節
               </h2>
               <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
-                共用一台電腦或平板放譜架前即可操作：看呼吸直接錄整首（或上傳已錄好的音檔），系統自動從音樂起點分析、標出偏高／偏低或趕拍的短段落，再透過疊拍重聽、大拍／留白節拍器、定格對音與視覺 PK 徹底改好。
+                錄製或上傳整首演奏，自動標出音準與節奏偏差段落，精修後同頁錄音 PK。
               </p>
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -976,7 +976,7 @@ export function App() {
                     className="flex items-center gap-2 rounded-2xl bg-rose-500 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-500/25 hover:bg-rose-400 disabled:opacity-40 cursor-pointer"
                   >
                     <Mic className="h-5 w-5" />
-                    <span>{parsedScore ? '看下方樂譜開始錄整首' : '現場錄製整首（看呼吸起音）'}</span>
+                    <span>{parsedScore ? '看譜錄製整首' : '現場錄製整首'}</span>
                   </button>
                 ) : (
                   <button
@@ -994,7 +994,7 @@ export function App() {
                   className="flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
                 >
                   <Upload className="h-5 w-5" />
-                  <span>上傳學生錄音檔（MP3 / WAV / M4A）</span>
+                  <span>上傳錄音檔</span>
                 </button>
               </div>
 
@@ -1004,30 +1004,30 @@ export function App() {
                   className="flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
                 >
                   <FileMusic className="h-4 w-4" />
-                  <span>載入海頓「鳥」第四樂章樂譜</span>
+                  <span>載入海頓「鳥」樂譜</span>
                 </button>
                 <button
                   onClick={() => scoreInputRef.current?.click()}
                   className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2 font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
                 >
                   <FileMusic className="h-4 w-4 text-slate-400" />
-                  <span>{parsedScore ? `已載入：${scoreName}` : '上傳其他樂譜 (.xml / .mxl)'}</span>
+                  <span>{parsedScore ? `已載入：${scoreName}` : '上傳樂譜 (.xml/.mxl)'}</span>
                 </button>
               </div>
 
               <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-3">
                 {[
                   {
-                    step: '1. 整首挑出 4–8 小節',
-                    desc: '自動跳過開頭雜音，從整首抓出最該先修的 3 個短段落，寫明偏高／偏低或趕拍幅度。',
+                    step: '1. 找出重點 4–8 小節',
+                    desc: '自動跳過開頭雜音，標出 3 個最需修正的音準／節奏段落。',
                   },
                   {
-                    step: '2. 段落精修工具',
-                    desc: '疊加穩定拍點重聽、大拍／兩小節留白節拍器、定格對音（明確顯示偏高／偏低音分）。',
+                    step: '2. 視覺圖 × 精修工具',
+                    desc: '對照頻率與拍點圖，搭配疊拍重聽、留白節拍器與定格對音。',
                   },
                   {
-                    step: '3. 同頁錄音視覺 PK',
-                    desc: '再錄一次立刻並排試聽，並用「音準對比 / 節奏對比 / 波形對比」三張圖一眼看懂進步！',
+                    step: '3. 同頁錄音 PK',
+                    desc: '重錄後並排試聽，用音準、節奏與波形圖看懂前後進步。',
                   },
                 ].map((item) => (
                   <div key={item.step} className="rounded-2xl border border-slate-800 bg-[#0b0f18] p-4">

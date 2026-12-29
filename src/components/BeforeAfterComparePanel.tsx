@@ -216,16 +216,15 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         const fmtP = (p: PitchFrame | null) => {
           if (!p || p.cents === null) return '—';
           const c = p.cents;
-          const dir = Math.abs(c) <= 8 ? '準' : c > 0 ? '偏高' : '偏低';
-          return `${p.noteName ?? ''} ${p.freq ? `${p.freq.toFixed(0)}Hz ` : ''}(${c >= 0 ? '+' : ''}${c.toFixed(0)}c ${dir})`;
+          return `${p.noteName ?? ''} ${p.freq ? `${Math.round(p.freq)}Hz ` : ''}(${c >= 0 ? '+' : ''}${Math.round(c)}c)`;
         };
-        return `${pctLabel} ｜ 練習前：${fmtP(bp)}  →  練習後：${fmtP(ap)}`;
+        return `前 ${fmtP(bp)} → 後 ${fmtP(ap)}`;
       }
       const bIdx = Math.min(beforeHarm.length - 1, Math.floor(hoverRatio * beforeHarm.length));
       const aIdx = Math.min(afterHarm.length - 1, Math.floor(hoverRatio * afterHarm.length));
       const bv = beforeHarm[bIdx]?.value;
       const av = afterHarm[aIdx]?.value;
-      return `${pctLabel} ｜ 和聲純淨度：練習前 ${bv ? Math.round(bv) : '—'} 分 → 練習後 ${av ? Math.round(av) : '—'} 分`;
+      return `和聲：前 ${bv ? Math.round(bv) : '—'} 分 → 後 ${av ? Math.round(av) : '—'} 分`;
     }
 
     if (activeTab === 'rhythm') {
@@ -249,16 +248,16 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
           }
         }
         if (bestErr === null) return '—';
-        if (Math.abs(bestErr) <= 30) return `穩拍 (${Math.round(bestErr)}ms)`;
-        return bestErr < 0 ? `趕拍 ${Math.round(bestErr)}ms` : `拖拍 +${Math.round(bestErr)}ms`;
+        if (Math.abs(bestErr) <= 30) return `穩 ${Math.round(bestErr)}ms`;
+        return bestErr < 0 ? `趕 ${Math.round(bestErr)}ms` : `拖 +${Math.round(bestErr)}ms`;
       };
 
       const bTxt = findBeatErr(beforeOnsets, beforeOnsets[0]?.time ?? beforeStart);
       const aTxt = findBeatErr(afterOnsets, aFirst);
-      return `第 ${Math.max(1, Math.round(targetBeat + 1))} 拍附近 ｜ 練習前：${bTxt}  →  練習後：${aTxt}`;
+      return `第 ${Math.max(1, Math.round(targetBeat + 1))} 拍 · 前 ${bTxt} → 後 ${aTxt}`;
     }
 
-    return `${pctLabel} ｜ 上方（紅）：練習前強弱波形 · 下方（綠）：練習後強弱波形`;
+    return `${pctLabel} · 上(紅)練習前 / 下(綠)練習後`;
   }, [
     hoverRatio,
     activeTab,
@@ -285,8 +284,8 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
       const aIn =
         (afterPitch.filter((p) => Math.abs(p.cents ?? 0) <= 10).length / afterPitch.length) * 100;
       return {
-        labelA: `平均偏差：±${bAvg.toFixed(1)}c → ±${aAvg.toFixed(1)}c`,
-        labelB: `綠帶準音率：${Math.round(bIn)}% → ${Math.round(aIn)}%`,
+        labelA: `偏差 ±${Math.round(bAvg)}c → ±${Math.round(aAvg)}c`,
+        labelB: `準音 ${Math.round(bIn)}% → ${Math.round(aIn)}%`,
       };
     }
     const bHarmAvg =
@@ -298,8 +297,8 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         ? afterHarm.reduce((s, p) => s + p.value, 0) / afterHarm.length
         : afterAnalysis.metrics.scores.intonation;
     return {
-      labelA: `和聲純淨度：${Math.round(bHarmAvg)} 分 → ${Math.round(aHarmAvg)} 分`,
-      labelB: '曲線越高代表泛音越乾淨無拍頻',
+      labelA: `和聲純淨度 ${Math.round(bHarmAvg)} → ${Math.round(aHarmAvg)} 分`,
+      labelB: '曲線越高越乾淨',
     };
   }, [useCentPitchMode, beforePitch, afterPitch, beforeHarm, afterHarm, beforeAnalysis, afterAnalysis]);
 
@@ -653,10 +652,10 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
       </div>
 
       {/* Persistent Hover Comparison Readout (fixed height — zero layout jump!) */}
-      <div className="mb-2 flex min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-800 bg-[#080b12] px-2.5 py-1.5 font-mono-num text-[11px]">
+      <div className="mb-2 flex h-7 items-center gap-1.5 rounded-lg border border-slate-800 bg-[#080b12] px-2.5 font-mono-num text-[11px]">
         <Crosshair className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-        <span className={`truncate ${hoverInfo ? 'text-amber-200' : 'text-slate-400'}`}>
-          {hoverInfo ?? '滑鼠移過或手指滑動圖表，即時比對練習前 vs 練習後的實測頻率與拍點毫秒差'}
+        <span className={`truncate whitespace-nowrap ${hoverInfo ? 'text-amber-200' : 'text-slate-400'}`}>
+          {hoverInfo ?? '滑過圖表比對練習前／後數值'}
         </span>
       </div>
 
@@ -689,26 +688,26 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         {activeTab === 'pitch' && (
           <>
             <span className="text-emerald-300 font-semibold">{pitchSummary.labelA}</span>
-            <span className="text-slate-400">{pitchSummary.labelB}（滑鼠移過可比對前後 Hz）</span>
+            <span className="text-slate-400">{pitchSummary.labelB}</span>
           </>
         )}
         {activeTab === 'rhythm' && (
           <>
             <span className="text-emerald-300 font-semibold">
               {rhythmSummary.bMs !== null && rhythmSummary.aMs !== null
-                ? `平均拍點誤差：±${rhythmSummary.bMs}ms → ±${rhythmSummary.aMs}ms · `
+                ? `誤差 ±${rhythmSummary.bMs}ms → ±${rhythmSummary.aMs}ms · `
                 : ''}
-              速度漂移：±{beforeAnalysis.metrics.maxDriftPct}% → ±{afterAnalysis.metrics.maxDriftPct}% · 顆粒變異 CV：{beforeAnalysis.metrics.ioiEvennessCv}% → {afterAnalysis.metrics.ioiEvennessCv}%
+              漂移 ±{Math.round(beforeAnalysis.metrics.maxDriftPct)}% → ±{Math.round(afterAnalysis.metrics.maxDriftPct)}%
             </span>
-            <span className="text-slate-400">綠點貼線＝穩拍 · 橘點偏左＝趕拍 · 藍點偏右＝拖拍</span>
+            <span className="text-slate-400">綠穩 · 橘趕 · 藍拖</span>
           </>
         )}
         {activeTab === 'waveform' && (
           <>
             <span className="text-emerald-300 font-semibold">
-              動態寬度：{beforeAnalysis.metrics.dynamicRangeDb} dB → {afterAnalysis.metrics.dynamicRangeDb} dB · 起音清晰度：{beforeAnalysis.metrics.attackClarityScore} → {afterAnalysis.metrics.attackClarityScore}
+              動態 {beforeAnalysis.metrics.dynamicRangeDb} → {afterAnalysis.metrics.dynamicRangeDb} dB · 起音 {beforeAnalysis.metrics.attackClarityScore} → {afterAnalysis.metrics.attackClarityScore}
             </span>
-            <span className="text-slate-400">比較上下波形：強弱粗細變化更明顯、顆粒切分更俐落</span>
+            <span className="text-slate-400">紅＝練習前 · 綠＝練習後</span>
           </>
         )}
       </div>
