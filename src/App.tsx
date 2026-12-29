@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  ArrowUpRight,
   AudioLines,
   FileMusic,
   FolderOpen,
@@ -612,6 +614,15 @@ export function App() {
               <h1 className="text-base font-bold leading-tight text-white">StringLab 練琴室</h1>
               <p className="text-[11px] text-slate-400">整首體檢 · 4–8 小節精修 · 視覺 PK</p>
             </div>
+            <a
+              href="./visualizer/"
+              className="ml-1 flex items-center gap-1 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/25"
+              title="前往含頻率音準與節奏拍點視覺化比對的新版網頁"
+            >
+              <Activity className="h-3 w-3" />
+              <span>視覺化新版</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </a>
           </div>
 
           {/* Center: Mode Toggle + 1-Click A4=442Hz Reference Tuning */}
