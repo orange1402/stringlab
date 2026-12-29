@@ -66,9 +66,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(
-    analysis.missions[0]?.id ?? null
-  );
+  // Start on Page 1 (m.1–32) so students see the opening of the score immediately on load
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [calibrateMode, setCalibrateMode] = useState(false);
   const [calibrateToast, setCalibrateToast] = useState<string | null>(null);
 

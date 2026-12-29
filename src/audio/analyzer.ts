@@ -379,18 +379,19 @@ function buildPracticeMissions(params: {
     const activeRms = segRms.filter((p) => p.value > noiseFloorDb + 2);
     if (activeRms.length < Math.max(2, segRms.length * 0.4)) continue;
 
-    // 1. Tempo / Rushing / Dragging
-    const hasRitualSlowdown = w.measures.some((m) => m.hasRit);
+    // 1. Tempo / Rushing / Dragging (strictly respects rit., accel., fermatas, and final cadence!)
+    const hasExpressiveTempo = w.measures.some((m) => m.hasRit || m.hasAccel);
+    const localDroneKey = w.measures[0]?.localKeyRoot || estimatedRoot;
     let avgDrift = 0;
     if (w.measures.length > 0) {
-      const nonRit = w.measures.filter((m) => !m.hasRit);
-      avgDrift = nonRit.length > 0 ? mean(nonRit.map((m) => m.tempoDriftPct)) : 0;
+      const steadyMeasures = w.measures.filter((m) => !m.hasRit && !m.hasAccel);
+      avgDrift = steadyMeasures.length > 0 ? mean(steadyMeasures.map((m) => m.tempoDriftPct)) : 0;
     } else {
       const segDrift = driftPctSeries.filter((p) => p.time >= w.start && p.time <= w.end);
       avgDrift = segDrift.length > 0 ? mean(segDrift.map((p) => p.value)) : 0;
     }
 
-    if (!hasRitualSlowdown && Math.abs(avgDrift) >= 2.8) {
+    if (!hasExpressiveTempo && Math.abs(avgDrift) >= 3.5) {
       const isRushing = avgDrift > 0;
       const baseScore = clamp(Math.round(92 - Math.abs(avgDrift) * 3.4), 45, 86);
       candidates.push({
@@ -404,7 +405,7 @@ function buildPracticeMissions(params: {
           startMeasure: w.startMeasure,
           endMeasure: w.endMeasure,
           category: 'tempo',
-          severity: Math.abs(avgDrift) >= 5.0 ? 'high' : 'medium',
+          severity: Math.abs(avgDrift) >= 5.5 ? 'high' : 'medium',
           title: isRushing
             ? `趕拍（+${Math.abs(avgDrift).toFixed(1)}%）`
             : `拖拍（-${Math.abs(avgDrift).toFixed(1)}%）`,
@@ -421,8 +422,8 @@ function buildPracticeMissions(params: {
           ],
           drillSettings: {
             recommendedRate: 1.0,
-            targetBpm: Math.round(medianBpm),
-            droneKey: estimatedRoot,
+            targetBpm: Math.round(w.measures[0]?.expectedBpm ?? medianBpm),
+            droneKey: localDroneKey,
             focusMetric: 'tempo',
           },
           baselineScore: baseScore,
@@ -441,24 +442,28 @@ function buildPracticeMissions(params: {
       const avgScorePitch =
         w.measures.length > 0 ? mean(w.measures.map((m) => m.pitchMatchScore)) : 80;
 
-      if (absCentsAvg !== null && signedCentsAvg !== null && (absCentsAvg >= 8.5 || avgScorePitch < 76)) {
-        const dirTitle =
-          signedCentsAvg >= 4
-            ? `音準偏高（+${Math.round(signedCentsAvg)}c）`
-            : signedCentsAvg <= -4
-            ? `音準偏低（${Math.round(signedCentsAvg)}c）`
-            : `音準浮動（±${Math.round(absCentsAvg)}c）`;
-        const adjustHint =
-          signedCentsAvg >= 4
-            ? '拉到這段高音／換把落點時煞車定格 3 秒，把手指微往琴頭方向退一點直到綠燈。'
-            : signedCentsAvg <= -4
-            ? '拉到這段換把落點時煞車定格 3 秒，把手指微往琴橋方向推一點直到綠燈。'
-            : '拉到長音處定格 3 秒（關揉弦），對準音準燈鎖定左手框架。';
-        const baseScore = clamp(Math.round(95 - absCentsAvg * 2.2), 45, 86);
+      // Only trigger intonation drift when genuinely >= 8 cents off, or wrong-note check if score match < 66
+      if (absCentsAvg !== null && signedCentsAvg !== null && (absCentsAvg >= 8.0 || avgScorePitch < 66)) {
+        const isWrongNoteIssue = absCentsAvg < 7.0 && avgScorePitch < 66;
+        const dirTitle = isWrongNoteIssue
+          ? '音高／錯音需核對'
+          : signedCentsAvg >= 4
+          ? `音準偏高（+${Math.round(signedCentsAvg)}c）`
+          : signedCentsAvg <= -4
+          ? `音準偏低（${Math.round(signedCentsAvg)}c）`
+          : `音準浮動（±${Math.round(absCentsAvg)}c）`;
+        const adjustHint = isWrongNoteIssue
+          ? '對照樂譜升降記號與調性，把這幾小節慢拉核對一次音名與把位。'
+          : signedCentsAvg >= 4
+          ? '拉到這段高音／換把落點時煞車定格 3 秒，把手指微往琴頭方向退一點直到綠燈。'
+          : signedCentsAvg <= -4
+          ? '拉到這段換把落點時煞車定格 3 秒，把手指微往琴橋方向推一點直到綠燈。'
+          : '拉到長音處定格 3 秒（關揉弦），對準音準燈鎖定左手框架。';
+        const baseScore = clamp(Math.round(isWrongNoteIssue ? avgScorePitch : 95 - absCentsAvg * 2.2), 45, 86);
         candidates.push({
           start: w.start,
           end: w.end,
-          priority: absCentsAvg * 5.2 + Math.max(0, 82 - avgScorePitch) * 1.4,
+          priority: absCentsAvg * 5.2 + Math.max(0, 75 - avgScorePitch) * 1.4,
           mission: {
             id: `mission-intonation-${w.start.toFixed(1)}`,
             start: Number(w.start.toFixed(1)),
@@ -466,9 +471,11 @@ function buildPracticeMissions(params: {
             startMeasure: w.startMeasure,
             endMeasure: w.endMeasure,
             category: 'intonation',
-            severity: absCentsAvg >= 14 || avgScorePitch < 65 ? 'high' : 'medium',
+            severity: absCentsAvg >= 14 || avgScorePitch < 60 ? 'high' : 'medium',
             title: dirTitle,
-            reason: `這段音準平均偏移 ${absCentsAvg.toFixed(0)} cents（${signedCentsAvg >= 0 ? '整體偏高' : '整體偏低'}），尤其是高把位與長音落點需要微調。`,
+            reason: isWrongNoteIssue
+              ? '這段實測音高與樂譜預期音群略有落差，建議核對調號與臨時記號。'
+              : `這段音準平均偏移 ${absCentsAvg.toFixed(0)} cents（${signedCentsAvg >= 0 ? '整體偏高' : '整體偏低'}），尤其是高把位與長音落點需要微調。`,
             practiceTip: adjustHint,
             drillSteps: [
               '拉到問題音／高把位落點時直接「定格拉長 3 秒」（關揉弦）',
@@ -477,8 +484,8 @@ function buildPracticeMissions(params: {
             ],
             drillSettings: {
               recommendedRate: 1.0,
-              targetBpm: Math.round(medianBpm),
-              droneKey: estimatedRoot,
+              targetBpm: Math.round(w.measures[0]?.expectedBpm ?? medianBpm),
+              droneKey: localDroneKey,
               focusMetric: 'intonation',
             },
             baselineScore: baseScore,
@@ -517,14 +524,14 @@ function buildPracticeMissions(params: {
             practiceTip:
               '拉到問題和弦處直接定格停 3 秒！打開主音持續音，由大提琴往上逐聲部關揉弦疊入對齊。',
             drillSteps: [
-              `打開 ${estimatedRoot} 調持續音，拉到這段長音／和弦處煞車定格 3 秒`,
+              `打開 ${localDroneKey} 調持續音，拉到這段長音／和弦處煞車定格 3 秒`,
               '依序從大提琴 → 中提琴 → 第二小提琴 → 第一小提琴關揉弦疊入微調',
               '聽到和弦透明發亮後串起來拉一遍，按「再錄一次 PK」驗收',
             ],
             drillSettings: {
               recommendedRate: 1.0,
-              targetBpm: Math.round(medianBpm),
-              droneKey: estimatedRoot,
+              targetBpm: Math.round(w.measures[0]?.expectedBpm ?? medianBpm),
+              droneKey: localDroneKey,
               focusMetric: 'intonation',
             },
             baselineScore: baseScore,
@@ -574,8 +581,8 @@ function buildPracticeMissions(params: {
             ],
             drillSettings: {
               recommendedRate: 1.0,
-              targetBpm: Math.round(medianBpm),
-              droneKey: estimatedRoot,
+              targetBpm: Math.round(w.measures[0]?.expectedBpm ?? medianBpm),
+              droneKey: localDroneKey,
               focusMetric: 'articulation',
             },
             baselineScore: baseScore,
@@ -611,8 +618,8 @@ function buildPracticeMissions(params: {
           ],
           drillSettings: {
             recommendedRate: 1.0,
-            targetBpm: Math.round(medianBpm),
-            droneKey: estimatedRoot,
+            targetBpm: Math.round(w.measures[0]?.expectedBpm ?? medianBpm),
+            droneKey: localDroneKey,
             focusMetric: 'dynamics',
           },
           baselineScore: baseScore,
@@ -693,6 +700,8 @@ export async function analyzeAudioBuffer(
 
   Meyda.bufferSize = frameSize;
   Meyda.sampleRate = sampleRate;
+  // Force Meyda to rebuild its cached chroma filterbank whenever sampleRate changes across recordings (e.g. 48kHz -> 44.1kHz)
+  (Meyda as unknown as { chromaFilterBank?: unknown }).chromaFilterBank = undefined;
   const pitchDetector = PitchDetector.forFloat32Array(frameSize);
 
   const rmsDbArr = new Float32Array(numFrames);
@@ -707,7 +716,8 @@ export async function analyzeAudioBuffer(
 
   let prevSpec: Float32Array | null = null;
   const frameBuf = new Float32Array(frameSize);
-  const chromaStride = Math.max(1, Math.floor(numFrames / 700));
+  const chromaStride = Math.max(1, Math.floor(numFrames / 1600));
+  const pitchStride = numFrames > 2500 ? 2 : 1; // ~46ms spacing on long recordings -> 2x faster with zero visual loss
 
   for (let f = 0; f < numFrames; f++) {
     const offset = f * hopSize;
@@ -715,10 +725,12 @@ export async function analyzeAudioBuffer(
     if (avail < frameSize) frameBuf.fill(0);
     if (avail > 0) frameBuf.set(mono.subarray(offset, offset + avail));
 
-    const features = Meyda.extract(
-      ['rms', 'amplitudeSpectrum', 'spectralFlatness', 'chroma'],
-      frameBuf
-    ) as {
+    const wantChroma = f % chromaStride === 0;
+    const featureList: ('rms' | 'amplitudeSpectrum' | 'spectralFlatness' | 'chroma')[] = wantChroma
+      ? ['rms', 'amplitudeSpectrum', 'spectralFlatness', 'chroma']
+      : ['rms', 'amplitudeSpectrum', 'spectralFlatness'];
+
+    const features = Meyda.extract(featureList, frameBuf) as {
       rms?: number;
       amplitudeSpectrum?: Float32Array;
       spectralFlatness?: number;
@@ -758,21 +770,19 @@ export async function analyzeAudioBuffer(
 
     flatnessArr[f] = features?.spectralFlatness ?? 0.5;
 
-    if (features?.chroma && features.chroma.length === 12) {
+    if (wantChroma && features?.chroma && features.chroma.length === 12) {
       if (db > -44) {
         for (let c = 0; c < 12; c++) chromaSum[c] += features.chroma[c];
         activeChromaFrames++;
       }
-      if (f % chromaStride === 0) {
-        chromaFrames.push({
-          time: Number((f * hopSec).toFixed(3)),
-          chroma: Array.from(features.chroma),
-          rmsDb: Number(db.toFixed(1)),
-        });
-      }
+      chromaFrames.push({
+        time: Number((f * hopSec).toFixed(3)),
+        chroma: Array.from(features.chroma),
+        rmsDb: Number(db.toFixed(1)),
+      });
     }
 
-    if (db > -42) {
+    if (db > -42 && f % pitchStride === 0) {
       const [freq, clarity] = pitchDetector.findPitch(frameBuf, sampleRate);
       // Capture down to clarity 0.72 for richer visual frequency curves (scoring still enforces >=0.85)
       if (freq >= 65 && freq <= 2800 && clarity >= 0.72) {
@@ -781,7 +791,7 @@ export async function analyzeAudioBuffer(
       }
     }
 
-    if (f % 320 === 0) {
+    if (f % 480 === 0) {
       onProgress?.(10 + Math.round((f / numFrames) * 56), '分析聲音的音高、節奏與和聲中...');
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -792,7 +802,11 @@ export async function analyzeAudioBuffer(
 
   const chromaAvg =
     activeChromaFrames > 0 ? chromaSum.map((v) => v / activeChromaFrames) : new Array(12).fill(1);
-  const { keyLabel: estimatedKey, root: estimatedRoot } = estimateKeyFromChroma(chromaAvg);
+  const { keyLabel: estimatedKey, root: estimatedRoot } = estimateKeyFromChroma(
+    chromaAvg,
+    parsedScore?.keyFifths,
+    parsedScore?.keyMode
+  );
 
   const maxDb = percentile(Array.from(rmsDbArr), 98);
   const noiseFloorDb = Math.max(-48, maxDb - 34);
@@ -853,10 +867,24 @@ export async function analyzeAudioBuffer(
     98
   );
 
+  // Step 1: Run Score Alignment (DTW) FIRST so every frame knows its true local key modulation & expected written notes!
+  let measureAlignments: MeasureAlignment[] = [];
+  if (parsedScore && parsedScore.measures.length > 0) {
+    onProgress?.(82, '使用 DTW 自動對齊樂譜小節與錄音...');
+    await new Promise((r) => setTimeout(r, 0));
+    measureAlignments = alignScoreToAudio(parsedScore, chromaFrames, [], mode);
+  }
+
+  // Prebuild expected pitch-class lookup per aligned measure to reject polyphonic sub-harmonic glitches
+  const measureExpectedPcs: Set<number>[] = parsedScore
+    ? parsedScore.measures.map((m) => new Set(m.expectedMidis.map((md) => ((md % 12) + 12) % 12)))
+    : [];
+
   const pitchSeries: PitchFrame[] = [];
   const rawHarmSeries: TimePoint[] = [];
   const rawRmsSeries: TimePoint[] = [];
 
+  let alignPtr = 0;
   for (let f = 0; f < numFrames; f++) {
     const time = Number((f * hopSec).toFixed(3));
     rawRmsSeries.push({ time, value: Number(rmsDbArr[f].toFixed(2)) });
@@ -870,24 +898,74 @@ export async function analyzeAudioBuffer(
     }
 
     if (rawPitchFreqs[f] > 0) {
-      const info = freqToPitchInfo(rawPitchFreqs[f], referenceA4, temperament, estimatedRoot);
-      pitchSeries.push({
-        time,
-        freq: Number(rawPitchFreqs[f].toFixed(2)),
-        clarity: Number(rawPitchClarities[f].toFixed(3)),
-        noteName: info.noteName,
-        cents: Number(info.cents.toFixed(1)),
-        midi: info.midi,
-      });
+      while (
+        alignPtr + 1 < measureAlignments.length &&
+        time > measureAlignments[alignPtr].endTime
+      ) {
+        alignPtr++;
+      }
+      const curAlign =
+        measureAlignments.length > 0 &&
+        time >= measureAlignments[alignPtr].startTime - 0.15 &&
+        time <= measureAlignments[alignPtr].endTime + 0.15
+          ? measureAlignments[alignPtr]
+          : null;
+
+      // Use the aligned measure's LOCAL key root so mid-piece modulations (A minor, G major, C minor)
+      // evaluate Just Intonation against their TRUE harmonic center!
+      const localRoot = curAlign?.localKeyRoot || estimatedRoot;
+      const info = freqToPitchInfo(rawPitchFreqs[f], referenceA4, temperament, localRoot);
+
+      // In ensemble mode with an aligned score, reject polyphonic ghost sub-harmonics not in the measure's written notes
+      let acceptPitch = true;
+      if (mode === 'ensemble') {
+        if (Math.abs(info.cents) > 45 && rawPitchClarities[f] < 0.92) {
+          acceptPitch = false;
+        } else if (curAlign && measureExpectedPcs[curAlign.index]?.size > 0) {
+          const expectedPcs = measureExpectedPcs[curAlign.index];
+          const pc = ((info.midi % 12) + 12) % 12;
+          if (!expectedPcs.has(pc) && rawPitchClarities[f] < 0.9) {
+            acceptPitch = false;
+          }
+        }
+      }
+
+      if (acceptPitch) {
+        pitchSeries.push({
+          time,
+          freq: Number(rawPitchFreqs[f].toFixed(2)),
+          clarity: Number(rawPitchClarities[f].toFixed(3)),
+          noteName: info.noteName,
+          cents: Number(info.cents.toFixed(1)),
+          midi: info.midi,
+        });
+      }
     }
   }
 
-  // Score Alignment (DTW) if MusicXML is loaded!
-  let measureAlignments: MeasureAlignment[] = [];
-  if (parsedScore && parsedScore.measures.length > 0) {
-    onProgress?.(85, '使用 DTW 自動對齊樂譜小節與錄音...');
-    await new Promise((r) => setTimeout(r, 0));
-    measureAlignments = alignScoreToAudio(parsedScore, chromaFrames, pitchSeries, mode);
+  // Refine per-measure pitchMatchScore in solo mode now that modulation-aware pitchSeries is ready
+  if (mode === 'solo' && parsedScore && measureAlignments.length > 0) {
+    measureAlignments = measureAlignments.map((ma) => {
+      const expectedPcs = measureExpectedPcs[ma.index];
+      if (!expectedPcs || expectedPcs.size === 0) return ma;
+      const segPitch = pitchSeries.filter(
+        (p) => p.time >= ma.startTime && p.time <= ma.endTime && p.midi !== null && p.clarity >= 0.84
+      );
+      if (segPitch.length < 4) return ma;
+      let hitCount = 0;
+      let centsSum = 0;
+      for (const pf of segPitch) {
+        const pc = (((pf.midi as number) % 12) + 12) % 12;
+        if (expectedPcs.has(pc)) {
+          hitCount++;
+          centsSum += Math.abs(pf.cents ?? 0);
+        }
+      }
+      const noteAccuracy = hitCount / segPitch.length;
+      const avgCents = hitCount > 0 ? centsSum / hitCount : 25;
+      const scoreVal = clamp(Math.round(noteAccuracy * 70 + Math.max(0, 30 - avgCents * 1.1)), 30, 99);
+      return { ...ma, pitchMatchScore: scoreVal };
+    });
   }
 
   const reliablePitch = pitchSeries.filter((p) => p.clarity >= 0.86 && p.cents !== null);
@@ -922,18 +1000,33 @@ export async function analyzeAudioBuffer(
     }
   }
 
-  // Tempo score respects rit. measures when aligned to score!
-  let tempoScore = clamp(
-    Math.round(100 - (bpmSd / Math.max(40, medianBpm)) * 420 - Math.max(0, maxDriftPct - 2.5) * 2.4),
-    40,
+  // Tempo score respects rit., accel., fermatas, and mid-piece written tempo changes!
+  const audioTempoScore = clamp(
+    Math.round(100 - (bpmSd / Math.max(40, medianBpm)) * 360 - Math.max(0, maxDriftPct - 4.0) * 1.1),
+    48,
     98
   );
-  if (measureAlignments.length >= 4) {
-    const nonRitDrifts = measureAlignments
-      .filter((m) => !m.hasRit)
-      .map((m) => Math.abs(m.tempoDriftPct));
-    if (nonRitDrifts.length > 0) {
-      tempoScore = clamp(Math.round(98 - mean(nonRitDrifts) * 3.1), 42, 98);
+  let tempoScore = audioTempoScore;
+  if (measureAlignments.length >= 6) {
+    const chunkBars = measureAlignments.length < 24 ? 2 : 4;
+    const phraseDrifts: number[] = [];
+    for (let p = 0; p + chunkBars <= measureAlignments.length; p += chunkBars) {
+      const seg = measureAlignments.slice(p, p + chunkBars).filter((m) => !m.hasRit && !m.hasAccel);
+      if (seg.length === 0) continue;
+      phraseDrifts.push(Math.abs(mean(seg.map((m) => m.tempoDriftPct))));
+    }
+    if (phraseDrifts.length > 0) {
+      const scoreAlignedTempo = clamp(Math.round(97 - mean(phraseDrifts) * 2.8), 48, 98);
+      // When the score itself has written mid-piece tempo changes or accel., trust score-aligned tempo
+      // directly so score-blind global BPM standard deviation never penalizes intentional tempo changes!
+      const hasWrittenTempoShifts =
+        parsedScore !== null &&
+        parsedScore !== undefined &&
+        (parsedScore.measures.some((m) => Math.abs(m.tempoBpm - parsedScore.defaultTempoBpm) >= 5) ||
+          parsedScore.measures.some((m) => m.hasAccel));
+      tempoScore = hasWrittenTempoShifts
+        ? scoreAlignedTempo
+        : Math.round(scoreAlignedTempo * 0.65 + audioTempoScore * 0.35);
     }
   }
 
