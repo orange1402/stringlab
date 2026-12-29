@@ -1,0 +1,954 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AudioLines,
+  FileMusic,
+  History,
+  Loader2,
+  Mic,
+  Printer,
+  Settings,
+  Square,
+  Trash2,
+  Upload,
+  User,
+  Users,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  AnalysisMode,
+  MeasureAlignment,
+  ParsedScore,
+  PracticeMission,
+  ReferenceA4,
+  SavedTake,
+  Temperament,
+} from './types/analysis';
+import { analyzeAudioBuffer } from './audio/analyzer';
+import { ConservatoryAudioRig } from './audio/droneMetronome';
+import { parseMusicXml, readMusicXmlFile } from './score/musicXmlParser';
+import { recalibrateAlignmentsAtMeasure } from './score/dtwAlignment';
+import { formatTime } from './audio/intonation';
+import { deleteTake, getAllTakes, saveTake, updateTake } from './storage/takeStore';
+import { OverviewScreen } from './components/OverviewScreen';
+import { PassagePracticeScreen } from './components/PassagePracticeScreen';
+import { ScoreSheet } from './components/ScoreSheet';
+
+export function App() {
+  const [mode, setMode] = useState<AnalysisMode>('ensemble');
+  const [referenceA4, setReferenceA4] = useState<ReferenceA4>(442);
+  const [temperament, setTemperament] = useState<Temperament>('just');
+
+  const [takes, setTakes] = useState<SavedTake[]>([]);
+  const [activeTake, setActiveTake] = useState<SavedTake | null>(null);
+  const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
+  const [activeAudioBuffer, setActiveAudioBuffer] = useState<AudioBuffer | null>(null);
+
+  const [parsedScore, setParsedScore] = useState<ParsedScore | null>(null);
+  const [scoreName, setScoreName] = useState<string | null>(null);
+  const [haydnVariant, setHaydnVariant] = useState<'repeats' | 'standard'>('repeats');
+  const [selectedPartIndex, setSelectedPartIndex] = useState<number | 'all'>(0);
+  const [measureAlignments, setMeasureAlignments] = useState<MeasureAlignment[]>([]);
+
+  // 2-Screen Flow: null = Screen 1 (整首體檢), PracticeMission = Screen 2 (練習段落 + PK)
+  const [activeMission, setActiveMission] = useState<PracticeMission | null>(null);
+
+  // Header 1-click A4 reference tuning tone
+  const tunerRigRef = useRef<ConservatoryAudioRig | null>(null);
+  const [a4ToneOn, setA4ToneOn] = useState(false);
+
+  // Silent breath-cue full-piece recorder
+  const [isRecordingMain, setIsRecordingMain] = useState(false);
+  const [mainRecSec, setMainRecSec] = useState(0);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const recChunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+
+  // Subtle top drawers
+  const [showSettings, setShowSettings] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [progressPct, setProgressPct] = useState(0);
+  const [progressStage, setProgressStage] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const scoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const rig = new ConservatoryAudioRig();
+    tunerRigRef.current = rig;
+
+    getAllTakes()
+      .then(async (loaded) => {
+        setTakes(loaded);
+        const preferred = loaded.find((t) => t.source !== 'demo') ?? loaded[0];
+        if (preferred && preferred.analysis && Array.isArray(preferred.analysis.missions)) {
+          await activateTake(preferred);
+        }
+      })
+      .catch((err) => console.error('IndexedDB load error:', err));
+
+    return () => {
+      rig.dispose();
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (a4ToneOn) {
+      tunerRigRef.current?.updateDrone({
+        root: 'A',
+        octave: 4,
+        referenceA4,
+        includeFifth: false,
+        volume: 0.65,
+      });
+    }
+  }, [a4ToneOn, referenceA4]);
+
+  useEffect(() => {
+    return () => {
+      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+    };
+  }, [activeAudioUrl]);
+
+  const toggleHeaderA4 = async () => {
+    if (!tunerRigRef.current) return;
+    if (a4ToneOn) {
+      tunerRigRef.current.stopDrone();
+      setA4ToneOn(false);
+    } else {
+      await tunerRigRef.current.startDrone({
+        root: 'A',
+        octave: 4,
+        referenceA4,
+        includeFifth: false,
+        volume: 0.65,
+      });
+      setA4ToneOn(true);
+    }
+  };
+
+  const decodeBlob = async (blob: Blob): Promise<AudioBuffer> => {
+    const ctx = new AudioContext();
+    try {
+      return await ctx.decodeAudioData((await blob.arrayBuffer()).slice(0));
+    } finally {
+      await ctx.close();
+    }
+  };
+
+  const activateTake = async (take: SavedTake) => {
+    setActiveTake(take);
+    setActiveMission(null);
+    setMode(take.mode);
+    setReferenceA4(take.analysis.referenceA4);
+    setTemperament(take.analysis.temperament);
+    setMeasureAlignments(take.analysis.measureAlignments ?? []);
+
+    if (take.scoreXml) {
+      try {
+        setParsedScore(parseMusicXml(take.scoreXml));
+        setScoreName(take.scoreName ?? '已載入樂譜');
+      } catch {
+        setParsedScore(null);
+      }
+    } else {
+      setParsedScore(null);
+      setScoreName(null);
+    }
+
+    if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+    setActiveAudioUrl(URL.createObjectURL(take.audioBlob));
+
+    try {
+      const buf = await decodeBlob(take.audioBlob);
+      setActiveAudioBuffer(buf);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const runAnalysisAndSave = async (params: {
+    blob: Blob;
+    name: string;
+    source: SavedTake['source'];
+    targetMode?: AnalysisMode;
+    scoreObj?: ParsedScore | null;
+    scoreLabel?: string | null;
+  }) => {
+    setErrorMsg(null);
+    setIsAnalyzing(true);
+    setProgressPct(4);
+    setProgressStage('正在讀取演奏錄音（自動從音樂起點開始分析）...');
+
+    try {
+      const buf = await decodeBlob(params.blob);
+      const useMode = params.targetMode ?? mode;
+      const useScore = params.scoreObj !== undefined ? params.scoreObj : parsedScore;
+      const useScoreName = params.scoreLabel !== undefined ? params.scoreLabel : scoreName;
+
+      const analysis = await analyzeAudioBuffer(buf, {
+        mode: useMode,
+        referenceA4,
+        temperament,
+        parsedScore: useScore,
+        onProgress: (pct, stage) => {
+          setProgressPct(pct);
+          setProgressStage(stage);
+        },
+      });
+
+      const newTake: SavedTake = {
+        id: `take-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: params.name,
+        createdAt: Date.now(),
+        source: params.source,
+        mode: useMode,
+        segmentLabel: '整首錄音',
+        audioBlob: params.blob,
+        scoreXml: useScore?.rawXml,
+        scoreName: useScoreName ?? undefined,
+        analysis,
+        completedMissionIds: [],
+      };
+
+      await saveTake(newTake);
+      setTakes((prev) => [newTake, ...prev]);
+      setActiveTake(newTake);
+      setActiveAudioBuffer(buf);
+      setMeasureAlignments(analysis.measureAlignments);
+      setActiveMission(null);
+
+      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+      setActiveAudioUrl(URL.createObjectURL(params.blob));
+    } catch (err) {
+      console.error(err);
+      setErrorMsg('音檔解碼失敗，請確認格式為 WAV / MP3 / M4A / OGG / WebM。');
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleStartMainRecord = async () => {
+    setErrorMsg(null);
+    if (a4ToneOn) {
+      tunerRigRef.current?.stopDrone();
+      setA4ToneOn(false);
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      const mr = new MediaRecorder(stream);
+      recChunksRef.current = [];
+      mr.ondataavailable = (e) => {
+        if (e.data.size > 0) recChunksRef.current.push(e.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (blob.size < 1200) {
+          setErrorMsg('錄音時間太短，請拉完後再按停止。');
+          return;
+        }
+        const nowStr = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+        const label = parsedScore
+          ? `${parsedScore.title}（${nowStr} 錄音）`
+          : `${mode === 'ensemble' ? '團體排練' : '個人練習'} 錄音（${nowStr}）`;
+        await runAnalysisAndSave({ blob, name: label, source: 'recording' });
+      };
+
+      mediaRecRef.current = mr;
+      mr.start(250);
+      setIsRecordingMain(true);
+      setMainRecSec(0);
+      recTimerRef.current = window.setInterval(() => setMainRecSec((s) => s + 1), 1000);
+    } catch {
+      setErrorMsg('無法開啟麥克風，請允許瀏覽器使用麥克風權限。');
+    }
+  };
+
+  const handleStopMainRecord = () => {
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    mediaRecRef.current?.stop();
+    setIsRecordingMain(false);
+  };
+
+  const handleUploadAudio = async (file: File) => {
+    await runAnalysisAndSave({
+      blob: file,
+      name: file.name.replace(/\.[^.]+$/, ''),
+      source: 'upload',
+    });
+  };
+
+  const applyScoreToActiveTake = async (xml: string, filename: string, parsed: ParsedScore) => {
+    setParsedScore(parsed);
+    setScoreName(filename);
+
+    if (activeTake && activeAudioBuffer) {
+      setIsAnalyzing(true);
+      setProgressPct(15);
+      setProgressStage('正在將錄音對齊至五線譜小節...');
+      try {
+        const analysis = await analyzeAudioBuffer(activeAudioBuffer, {
+          mode,
+          referenceA4,
+          temperament,
+          parsedScore: parsed,
+          onProgress: (pct, stage) => {
+            setProgressPct(pct);
+            setProgressStage(stage);
+          },
+        });
+        const updated: SavedTake = {
+          ...activeTake,
+          scoreXml: xml,
+          scoreName: filename,
+          analysis,
+        };
+        await updateTake(updated);
+        setActiveTake(updated);
+        setMeasureAlignments(analysis.measureAlignments);
+        setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setActiveMission(null);
+      } finally {
+        setIsAnalyzing(false);
+      }
+    }
+  };
+
+  const handleUploadScore = async (file: File) => {
+    setErrorMsg(null);
+    try {
+      const xml = await readMusicXmlFile(file);
+      const parsed = parseMusicXml(xml);
+      await applyScoreToActiveTake(xml, file.name, parsed);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : '無法解析此樂譜檔，請上傳 MusicXML (.xml / .mxl)。'
+      );
+    }
+  };
+
+  const handleLoadHaydnScore = async (variant: 'repeats' | 'standard' = haydnVariant) => {
+    setErrorMsg(null);
+    setHaydnVariant(variant);
+    const filename =
+      variant === 'standard'
+        ? 'Haydn_Op33_No3_Mvt4_Standard.musicxml'
+        : 'Haydn_Op33_No3_Mvt4_TheBird.musicxml';
+    try {
+      const resp = await fetch(`${import.meta.env.BASE_URL}scores/${filename}?v=${Date.now()}`);
+      if (!resp.ok) throw new Error('無法讀取海頓樂譜檔');
+      const xml = await resp.text();
+      const parsed = parseMusicXml(xml);
+      await applyScoreToActiveTake(xml, filename, parsed);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '載入海頓樂譜失敗');
+    }
+  };
+
+  const handleCalibrateMeasure = async (measureNumber: number, audioTime: number) => {
+    if (!activeTake || measureAlignments.length === 0) return;
+    const recalibrated = recalibrateAlignmentsAtMeasure(
+      measureAlignments,
+      measureNumber,
+      audioTime,
+      activeTake.analysis.metrics.duration
+    );
+    setMeasureAlignments(recalibrated);
+
+    const updated: SavedTake = {
+      ...activeTake,
+      analysis: {
+        ...activeTake.analysis,
+        measureAlignments: recalibrated,
+      },
+    };
+    await updateTake(updated);
+    setActiveTake(updated);
+    setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  };
+
+  const handleReanalyze = async (
+    nextMode: AnalysisMode,
+    nextA4: ReferenceA4,
+    nextTemp: Temperament
+  ) => {
+    setMode(nextMode);
+    setReferenceA4(nextA4);
+    setTemperament(nextTemp);
+
+    if (!activeTake || !activeAudioBuffer) return;
+    setIsAnalyzing(true);
+    setProgressPct(15);
+    setProgressStage('套用設定重新分析中...');
+    try {
+      const analysis = await analyzeAudioBuffer(activeAudioBuffer, {
+        mode: nextMode,
+        referenceA4: nextA4,
+        temperament: nextTemp,
+        parsedScore,
+        onProgress: (pct, stage) => {
+          setProgressPct(pct);
+          setProgressStage(stage);
+        },
+      });
+      const updated: SavedTake = {
+        ...activeTake,
+        mode: nextMode,
+        analysis,
+      };
+      await updateTake(updated);
+      setActiveTake(updated);
+      setMeasureAlignments(analysis.measureAlignments);
+      setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setActiveMission(null);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleMarkCompleted = async (missionId: string) => {
+    if (!activeTake || activeTake.completedMissionIds.includes(missionId)) return;
+    const updated: SavedTake = {
+      ...activeTake,
+      completedMissionIds: [...activeTake.completedMissionIds, missionId],
+    };
+    await updateTake(updated);
+    setActiveTake(updated);
+    setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  };
+
+  const handleDeleteTake = async (id: string) => {
+    await deleteTake(id);
+    const remaining = takes.filter((t) => t.id !== id);
+    setTakes(remaining);
+    if (activeTake?.id === id) {
+      if (remaining.length > 0 && remaining[0].analysis && Array.isArray(remaining[0].analysis.missions)) {
+        await activateTake(remaining[0]);
+      } else {
+        setActiveTake(null);
+        setActiveAudioBuffer(null);
+        setActiveAudioUrl(null);
+        setMeasureAlignments([]);
+        setActiveMission(null);
+      }
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    for (const file of files) {
+      if (/\.(xml|musicxml|mxl)$/i.test(file.name)) {
+        handleUploadScore(file);
+      } else if (file.type.startsWith('audio/') || /\.(wav|mp3|m4a|ogg|webm|flac)$/i.test(file.name)) {
+        handleUploadAudio(file);
+      }
+    }
+  };
+
+  return (
+    <div
+      className="min-h-screen bg-[#0b0e14] text-slate-100"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+    >
+      {isDragging && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm">
+          <div className="rounded-3xl border-2 border-dashed border-amber-400 bg-amber-500/10 px-12 py-10 text-center">
+            <Upload className="mx-auto h-12 w-12 text-amber-400" />
+            <p className="mt-3 text-lg font-bold text-amber-200">
+              放開滑鼠，立即載入錄音或 MusicXML 樂譜
+            </p>
+          </div>
+        </div>
+      )}
+
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleUploadAudio(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={scoreInputRef}
+        type="file"
+        accept=".xml,.musicxml,.mxl"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleUploadScore(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Clean Shared-Screen Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0d111a]/95 backdrop-blur-md no-print">
+        <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
+          <button
+            onClick={() => {
+              setActiveTake(null);
+              setActiveMission(null);
+            }}
+            className="flex items-center gap-2.5 text-left cursor-pointer"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-md shadow-amber-500/20">
+              <AudioLines className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold leading-tight text-white">StringLab 練琴室</h1>
+              <p className="text-[11px] text-slate-400">整首體檢 · 4–8 小節精修 · 視覺 PK</p>
+            </div>
+          </button>
+
+          {/* Center: Mode Toggle + 1-Click A4=442Hz Reference Tuning */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-xl border border-slate-800 bg-[#090c13] p-1 text-xs">
+              <button
+                onClick={() => handleReanalyze('ensemble', referenceA4, temperament)}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition cursor-pointer ${
+                  mode === 'ensemble'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>團體排練</span>
+              </button>
+              <button
+                onClick={() => handleReanalyze('solo', referenceA4, temperament)}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition cursor-pointer ${
+                  mode === 'solo'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>個人練習</span>
+              </button>
+            </div>
+
+            <button
+              onClick={toggleHeaderA4}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 font-mono-num text-xs font-bold transition cursor-pointer ${
+                a4ToneOn
+                  ? 'border-cyan-400 bg-cyan-400 text-slate-950 shadow-md shadow-cyan-500/25'
+                  : 'border-slate-700 bg-slate-800/80 text-cyan-300 hover:bg-slate-700'
+              }`}
+              title="播放標準 A 音供調音"
+            >
+              <Volume2 className={`h-3.5 w-3.5 ${a4ToneOn ? 'animate-pulse' : ''}`} />
+              <span>A {referenceA4}</span>
+            </button>
+          </div>
+
+          {/* Right: Record + Upload Audio + Upload Score + History + Settings */}
+          <div className="flex flex-wrap items-center gap-2">
+            {!isRecordingMain ? (
+              <button
+                onClick={handleStartMainRecord}
+                className="flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-rose-500/20 hover:bg-rose-400 cursor-pointer"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                <span>錄製整首</span>
+              </button>
+            ) : (
+              <button
+                onClick={handleStopMainRecord}
+                className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white animate-pulse cursor-pointer"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span className="font-mono-num">停止並分析 ({formatTime(mainRecSec)})</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => audioInputRef.current?.click()}
+              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-white cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>上傳錄音</span>
+            </button>
+
+            <button
+              onClick={() => scoreInputRef.current?.click()}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <FileMusic className="h-3.5 w-3.5 text-amber-400" />
+              <span>{parsedScore ? '換樂譜' : '上傳樂譜'}</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setShowHistory((v) => !v);
+                setShowSettings(false);
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              title="練習紀錄"
+            >
+              <History className="h-4 w-4" />
+            </button>
+
+            <button
+              onClick={() => {
+                setShowSettings((v) => !v);
+                setShowHistory(false);
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              title="調音與樂譜設定"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Settings Popover */}
+        {showSettings && (
+          <div className="border-t border-slate-800 bg-[#101522] px-4 py-3">
+            <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-4 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">A4 基準音：</span>
+                  {([440, 442, 443] as ReferenceA4[]).map((hz) => (
+                    <button
+                      key={hz}
+                      onClick={() => handleReanalyze(mode, hz, temperament)}
+                      className={`rounded-lg px-2.5 py-1 font-mono-num cursor-pointer ${
+                        referenceA4 === hz
+                          ? 'border border-amber-400/50 bg-amber-500/25 text-amber-200'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {hz} Hz
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">律制：</span>
+                  <button
+                    onClick={() => handleReanalyze(mode, referenceA4, 'just')}
+                    className={`rounded-lg px-2.5 py-1 cursor-pointer ${
+                      temperament === 'just'
+                        ? 'border border-violet-400/50 bg-violet-500/25 text-violet-200'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    純律
+                  </button>
+                  <button
+                    onClick={() => handleReanalyze(mode, referenceA4, 'equal')}
+                    className={`rounded-lg px-2.5 py-1 cursor-pointer ${
+                      temperament === 'equal'
+                        ? 'border border-violet-400/50 bg-violet-500/25 text-violet-200'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    十二平均律
+                  </button>
+                </div>
+                {scoreName?.includes('Haydn_Op33_No3') && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-400">海頓樂譜版本：</span>
+                    <button
+                      onClick={() => handleLoadHaydnScore('repeats')}
+                      className={`rounded-lg px-2.5 py-1 cursor-pointer ${
+                        haydnVariant === 'repeats'
+                          ? 'bg-amber-500/25 text-amber-200'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      展開反覆 (207)
+                    </button>
+                    <button
+                      onClick={() => handleLoadHaydnScore('standard')}
+                      className={`rounded-lg px-2.5 py-1 cursor-pointer ${
+                        haydnVariant === 'standard'
+                          ? 'bg-amber-500/25 text-amber-200'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      標準單遍 (171)
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {activeTake && (
+                  <button
+                    onClick={() => window.print()}
+                    className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    列印練習單
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowSettings(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* History Drawer */}
+        {showHistory && (
+          <div className="border-t border-slate-800 bg-[#101522] px-4 py-3">
+            <div className="mx-auto max-w-[1380px]">
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">
+                  錄音練習紀錄（共 {takes.length} 筆）
+                </span>
+                <button
+                  onClick={() => setShowHistory(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {takes.length === 0 ? (
+                <p className="text-xs text-slate-500">尚無紀錄，錄製或上傳錄音後會自動保存。</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                  {takes.slice(0, 6).map((t) => (
+                    <div
+                      key={t.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0b0f18] px-3 py-2 text-xs"
+                    >
+                      <button
+                        onClick={async () => {
+                          await activateTake(t);
+                          setShowHistory(false);
+                        }}
+                        className="flex-1 truncate text-left hover:text-amber-300 cursor-pointer"
+                      >
+                        <div className="truncate font-semibold text-slate-100">{t.name}</div>
+                        <div className="font-mono-num text-[11px] text-slate-400">
+                          {t.analysis?.metrics?.overallScore ?? '-'} 分 ·{' '}
+                          {t.mode === 'ensemble' ? '團體' : '個人'}
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => handleDeleteTake(t.id)}
+                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-[1380px] px-4 py-5 md:px-6">
+        {isRecordingMain && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/50 bg-rose-500/15 px-5 py-4">
+            <div className="flex items-center gap-3">
+              <span className="h-3 w-3 rounded-full bg-rose-500 animate-ping" />
+              <div>
+                <div className="text-sm font-bold text-rose-100">
+                  靜音待機收音中 — 請看呼吸自然起音！
+                </div>
+                <div className="text-xs text-rose-200/80">
+                  前面有走動或講話聲都沒關係，停止後系統會自動從第一個音開始分析。
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={handleStopMainRecord}
+              className="flex items-center gap-2 rounded-xl bg-rose-500 px-5 py-2.5 text-sm font-bold text-white hover:bg-rose-400 cursor-pointer"
+            >
+              <Square className="h-4 w-4 fill-current" />
+              <span className="font-mono-num">拉完了，停止並分析（{formatTime(mainRecSec)}）</span>
+            </button>
+          </div>
+        )}
+
+        {isAnalyzing && (
+          <div className="mb-5 rounded-2xl border border-amber-500/40 bg-[#131926] p-4">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="flex items-center gap-2 font-semibold text-amber-300">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {progressStage}
+              </span>
+              <span className="font-mono-num text-amber-200">{progressPct}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-amber-400 transition-all duration-150"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Home Onboarding (Real Recording First) */}
+        {!activeTake ? (
+          <div className="space-y-5">
+            <div className="mx-auto max-w-3xl rounded-3xl border border-slate-800 bg-gradient-to-b from-[#131926] to-[#0e131e] p-8 text-center shadow-2xl">
+              <h2 className="text-2xl font-bold text-white">
+                錄下整首演奏，找出今天最該先修的 4–8 小節
+              </h2>
+              <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
+                共用一台電腦或平板放譜架前即可操作：看呼吸直接錄整首（或上傳已錄好的音檔），系統自動從音樂起點分析、標出偏高／偏低或趕拍的短段落，再透過疊拍重聽、大拍／留白節拍器、定格對音與視覺 PK 徹底改好。
+              </p>
+
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                {!isRecordingMain ? (
+                  <button
+                    onClick={handleStartMainRecord}
+                    className="flex items-center gap-2 rounded-2xl bg-rose-500 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-500/25 hover:bg-rose-400 cursor-pointer"
+                  >
+                    <Mic className="h-5 w-5" />
+                    <span>{parsedScore ? '看下方樂譜開始錄整首' : '現場錄製整首（看呼吸起音）'}</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleStopMainRecord}
+                    className="flex items-center gap-2 rounded-2xl bg-rose-600 px-6 py-3.5 text-sm font-bold text-white animate-pulse cursor-pointer"
+                  >
+                    <Square className="h-4 w-4 fill-current" />
+                    <span className="font-mono-num">停止並分析（{formatTime(mainRecSec)}）</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={() => audioInputRef.current?.click()}
+                  className="flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-400 cursor-pointer"
+                >
+                  <Upload className="h-5 w-5" />
+                  <span>上傳學生錄音檔（MP3 / WAV / M4A）</span>
+                </button>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs">
+                <button
+                  onClick={() => handleLoadHaydnScore('repeats')}
+                  className="flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  <FileMusic className="h-4 w-4" />
+                  <span>載入海頓「鳥」第四樂章樂譜</span>
+                </button>
+                <button
+                  onClick={() => scoreInputRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2 font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                >
+                  <FileMusic className="h-4 w-4 text-slate-400" />
+                  <span>{parsedScore ? `已載入：${scoreName}` : '上傳其他樂譜 (.xml / .mxl)'}</span>
+                </button>
+              </div>
+
+              <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                {[
+                  {
+                    step: '1. 整首挑出 4–8 小節',
+                    desc: '自動跳過開頭雜音，從整首抓出最該先修的 3 個短段落，寫明偏高／偏低或趕拍幅度。',
+                  },
+                  {
+                    step: '2. 段落精修工具',
+                    desc: '疊加穩定拍點重聽、大拍／兩小節留白節拍器、定格對音（明確顯示偏高／偏低音分）。',
+                  },
+                  {
+                    step: '3. 同頁錄音視覺 PK',
+                    desc: '再錄一次立刻並排試聽，並用「音準對比 / 節奏對比 / 波形對比」三張圖一眼看懂進步！',
+                  },
+                ].map((item) => (
+                  <div key={item.step} className="rounded-2xl border border-slate-800 bg-[#0b0f18] p-4">
+                    <div className="text-xs font-bold text-amber-300">{item.step}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">{item.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {parsedScore && (
+              <div className="rounded-2xl border border-slate-800 bg-[#111622] p-4">
+                <div className="mb-2 text-xs font-semibold text-amber-300">
+                  📄 已載入樂譜：{parsedScore.title}（{parsedScore.totalMeasures} 小節）
+                </div>
+                <ScoreSheet
+                  scoreXml={parsedScore.rawXml}
+                  partNames={parsedScore.partNames}
+                  selectedPartIndex={selectedPartIndex}
+                  onSelectPart={setSelectedPartIndex}
+                  measureAlignments={[]}
+                  missions={[]}
+                  completedMissionIds={[]}
+                  currentTime={0}
+                  isPlaying={false}
+                />
+              </div>
+            )}
+          </div>
+        ) : activeMission ? (
+          <PassagePracticeScreen
+            mode={mode}
+            mission={activeMission}
+            audioBuffer={activeAudioBuffer}
+            originalAudioUrl={activeAudioUrl ?? ''}
+            beforeAnalysis={activeTake.analysis}
+            onsets={activeTake.analysis.onsets}
+            parsedScore={parsedScore}
+            selectedPartIndex={selectedPartIndex}
+            measureAlignments={measureAlignments}
+            referenceA4={referenceA4}
+            temperament={temperament}
+            isCompleted={activeTake.completedMissionIds.includes(activeMission.id)}
+            onSelectPart={setSelectedPartIndex}
+            onBack={() => setActiveMission(null)}
+            onMarkCompleted={handleMarkCompleted}
+          />
+        ) : (
+          <OverviewScreen
+            audioUrl={activeAudioUrl ?? ''}
+            takeName={activeTake.name}
+            analysis={activeTake.analysis}
+            parsedScore={parsedScore}
+            measureAlignments={measureAlignments}
+            selectedPartIndex={selectedPartIndex}
+            completedMissionIds={activeTake.completedMissionIds}
+            onSelectPart={setSelectedPartIndex}
+            onCalibrateMeasure={handleCalibrateMeasure}
+            onStartPassage={(m) => setActiveMission(m)}
+            onRequestScoreUpload={() => scoreInputRef.current?.click()}
+            onLoadHaydnScore={() => handleLoadHaydnScore(haydnVariant)}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;
