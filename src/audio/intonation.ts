@@ -83,17 +83,36 @@ export function freqToPitchInfo(
   targetFreq: number;
 } {
   const floatMidi = 69 + 12 * Math.log2(freq / a4);
-  const nearestMidi = Math.round(floatMidi);
-  const pc = ((nearestMidi % 12) + 12) % 12;
-  const octave = Math.floor(nearestMidi / 12) - 1;
-  const targetFreq = midiToTargetFreq(nearestMidi, a4, temperament, keyRoot);
-  const cents = 1200 * Math.log2(freq / targetFreq);
+  const roundedMidi = Math.round(floatMidi);
+
+  // In Just Intonation, check adjacent semitones so cents never artificially exceed ±50c
+  let bestMidi = roundedMidi;
+  let bestTarget = midiToTargetFreq(roundedMidi, a4, temperament, keyRoot);
+  let bestCents = 1200 * Math.log2(freq / bestTarget);
+
+  if (temperament === 'just') {
+    for (const cand of [roundedMidi - 1, roundedMidi + 1]) {
+      const tFreq = midiToTargetFreq(cand, a4, temperament, keyRoot);
+      const c = 1200 * Math.log2(freq / tFreq);
+      if (Math.abs(c) < Math.abs(bestCents)) {
+        bestMidi = cand;
+        bestTarget = tFreq;
+        bestCents = c;
+      }
+    }
+  }
+
+  const pc = ((bestMidi % 12) + 12) % 12;
+  const octave = Math.floor(bestMidi / 12) - 1;
+  // Clamp cents to [-50, 50] so wide Just-Intonation intervals (e.g. 5/3 Maj6 vs 9/5 Min7 = 133c gap)
+  // never report misleading >50c deviations when a pitch sits between two semitones.
+  const clampedCents = Math.max(-50, Math.min(50, bestCents));
   return {
-    midi: nearestMidi,
+    midi: bestMidi,
     noteName: `${NOTE_NAMES[pc]}${octave}`,
     octave,
-    cents,
-    targetFreq,
+    cents: clampedCents,
+    targetFreq: bestTarget,
   };
 }
 
@@ -141,7 +160,32 @@ function pearson(a: number[], b: number[]): number {
   return denom > 0 ? num / denom : 0;
 }
 
-export function estimateKeyFromChroma(chromaAvg: number[]): { keyLabel: string; root: string } {
+export function estimateKeyFromChroma(
+  chromaAvg: number[],
+  scoreFifths?: number,
+  scoreMode?: 'major' | 'minor'
+): { keyLabel: string; root: string } {
+  // When a MusicXML key signature is known, disambiguate between its exact relative Major & Minor
+  // (prevents dominant-pedal passages in C Major from misidentifying as G Major!)
+  if (scoreFifths !== undefined && Number.isFinite(scoreFifths)) {
+    const majPc = ((scoreFifths * 7) % 12 + 12) % 12;
+    const minPc = (majPc + 9) % 12;
+    if (scoreMode === 'major') {
+      return { keyLabel: `${NOTE_NAMES[majPc]} 大調`, root: NOTE_NAMES[majPc] };
+    }
+    if (scoreMode === 'minor') {
+      return { keyLabel: `${NOTE_NAMES[minPc]} 小調`, root: NOTE_NAMES[minPc] };
+    }
+    const rotMaj = chromaAvg.map((_, i) => chromaAvg[(i + majPc) % 12]);
+    const rotMin = chromaAvg.map((_, i) => chromaAvg[(i + minPc) % 12]);
+    const majCorr = pearson(rotMaj, MAJOR_PROFILE);
+    const minCorr = pearson(rotMin, MINOR_PROFILE);
+    if (minCorr > majCorr + 0.08) {
+      return { keyLabel: `${NOTE_NAMES[minPc]} 小調`, root: NOTE_NAMES[minPc] };
+    }
+    return { keyLabel: `${NOTE_NAMES[majPc]} 大調`, root: NOTE_NAMES[majPc] };
+  }
+
   let bestScore = -Infinity;
   let bestKey = 'C 大調';
   let bestRoot = 'C';

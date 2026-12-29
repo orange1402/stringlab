@@ -222,7 +222,9 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       // Score-aligned beat grid: exact beats inside every aligned measure
       for (const m of windowMeasures) {
         const mDur = Math.max(0.25, m.endTime - m.startTime);
-        const estBeats = Math.max(1, Math.min(8, Math.round((m.expectedBpm / 60) * mDur)));
+        const estBeats = m.beatsPerMeasure
+          ? Math.max(1, Math.round(m.beatsPerMeasure))
+          : Math.max(1, Math.min(8, Math.round((m.expectedBpm / 60) * mDur)));
         for (let b = 0; b < estBeats; b++) {
           const t = m.startTime + (b / estBeats) * mDur;
           if (t >= startSec && t <= endSec) grid.push(t);
@@ -233,11 +235,36 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         const m = findMeasureAtTime(windowMeasures, o.time);
         if (m && m.endTime > m.startTime) {
           const mDur = Math.max(0.25, m.endTime - m.startTime);
-          const estBeats = Math.max(1, Math.min(8, Math.round((m.expectedBpm / 60) * mDur)));
-          const localPeriod = mDur / estBeats;
-          const rel = (o.time - m.startTime) / localPeriod;
-          const nearestSub = Math.round(rel * 2) / 2;
-          const expectedT = m.startTime + nearestSub * localPeriod;
+          const beatsInBar = m.beatsPerMeasure
+            ? Math.max(1, m.beatsPerMeasure)
+            : Math.max(1, Math.min(8, Math.round((m.expectedBpm / 60) * mDur)));
+          const localPeriod = mDur / beatsInBar;
+          const relBeat = (o.time - m.startTime) / localPeriod;
+
+          // When the score provides exact written note onset beat offsets (e.g. 16th notes 0, 0.25, 0.5, 0.75...),
+          // snap directly to the nearest written onset beat so 16th-note runs are NEVER falsely penalized!
+          let expectedT = o.time;
+          if (m.onsetBeats && m.onsetBeats.length > 0) {
+            let bestBeat = m.onsetBeats[0];
+            let bestD = Math.abs(relBeat - bestBeat);
+            for (let k = 1; k < m.onsetBeats.length; k++) {
+              const d = Math.abs(relBeat - m.onsetBeats[k]);
+              if (d < bestD) {
+                bestD = d;
+                bestBeat = m.onsetBeats[k];
+              }
+            }
+            // Also check downbeat of next bar (beatsInBar)
+            if (Math.abs(relBeat - beatsInBar) < bestD) {
+              bestBeat = beatsInBar;
+            }
+            expectedT = m.startTime + bestBeat * localPeriod;
+          } else {
+            const subDiv = localPeriod >= 0.36 ? 4 : 2;
+            const nearestSub = Math.round(relBeat * subDiv) / subDiv;
+            expectedT = m.startTime + nearestSub * localPeriod;
+          }
+
           const errMs = (o.time - expectedT) * 1000;
           return {
             time: o.time,
@@ -304,10 +331,26 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
     const out: HotspotItem[] = [];
     const minSepSec = Math.max(1.2, spanSec * 0.12);
 
-    // 1. Pitch hotspots (|cents| >= 11c, reliable clarity)
+    // 1. Pitch hotspots (|cents| between 11c and 42c, high clarity >= 0.85, confirmed by neighboring frame to reject single-frame chord glitches!)
     const pitchCand = pitchFrames
-      .filter((p) => p.cents !== null && Math.abs(p.cents) >= 11 && p.clarity >= 0.8)
-      .sort((a, b) => Math.abs(b.cents ?? 0) - Math.abs(a.cents ?? 0));
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p, idx }) => {
+        if (p.cents === null || p.clarity < 0.85) return false;
+        const absC = Math.abs(p.cents);
+        if (absC < 11 || absC > 42) return false;
+        // Require at least one neighbor within 0.45s leaning the same direction
+        const prev = idx > 0 ? pitchFrames[idx - 1] : null;
+        const next = idx + 1 < pitchFrames.length ? pitchFrames[idx + 1] : null;
+        const sameDir = (nb: PitchFrame | null) =>
+          nb !== null &&
+          nb.cents !== null &&
+          Math.abs(nb.time - p.time) <= 0.45 &&
+          Math.sign(nb.cents) === Math.sign(p.cents!) &&
+          Math.abs(nb.cents) >= 7;
+        return sameDir(prev) || sameDir(next);
+      })
+      .sort((a, b) => Math.abs(b.p.cents ?? 0) - Math.abs(a.p.cents ?? 0))
+      .map((x) => x.p);
 
     let pitchAdded = 0;
     for (const p of pitchCand) {
@@ -328,11 +371,11 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       pitchAdded++;
     }
 
-    // 2. Rhythm hotspots (BPM drift >= 3.2% OR onset offset >= 42ms, excluding rit. measures)
+    // 2. Rhythm hotspots (BPM drift >= 4.0% OR onset offset >= 42ms, strictly excluding rit. & accel. measures!)
     const rhythmAddedList: HotspotItem[] = [];
     if (windowMeasures.length >= 2) {
       const mCand = windowMeasures
-        .filter((m) => !m.hasRit && Math.abs(m.tempoDriftPct) >= 3.2)
+        .filter((m) => !m.hasRit && !m.hasAccel && Math.abs(m.tempoDriftPct) >= 4.0)
         .sort((a, b) => Math.abs(b.tempoDriftPct) - Math.abs(a.tempoDriftPct));
       for (const m of mCand) {
         if (rhythmAddedList.length >= 2) break;
@@ -359,7 +402,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         if (rhythmAddedList.length >= 2) break;
         if (rhythmAddedList.some((h) => Math.abs(h.time - d.time) < minSepSec)) continue;
         const m = findMeasureAtTime(windowMeasures, d.time);
-        if (m?.hasRit) continue;
+        if (m?.hasRit || m?.hasAccel) continue;
         const isRush = d.value > 0;
         const loc = m ? `m.${m.measureNumber}` : formatTimePrecise(d.time);
         rhythmAddedList.push({
@@ -400,10 +443,11 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
 
   // Quick summary metrics for the current window
   const windowStats = useMemo(() => {
-    const validPitch = pitchFrames.filter((p) => p.cents !== null);
-    const inTuneCount = validPitch.filter((p) => Math.abs(p.cents as number) <= 8).length;
-    const sharpCount = validPitch.filter((p) => (p.cents as number) > 8).length;
-    const flatCount = validPitch.filter((p) => (p.cents as number) < -8).length;
+    const validPitch = pitchFrames.filter((p) => p.cents !== null && p.clarity >= 0.8);
+    const tuneTol = analysis.mode === 'ensemble' ? 12 : 10;
+    const inTuneCount = validPitch.filter((p) => Math.abs(p.cents as number) <= tuneTol).length;
+    const sharpCount = validPitch.filter((p) => (p.cents as number) > tuneTol).length;
+    const flatCount = validPitch.filter((p) => (p.cents as number) < -tuneTol).length;
     const inTunePct = validPitch.length > 0 ? Math.round((inTuneCount / validPitch.length) * 100) : null;
 
     const avgTimingMs =
@@ -416,7 +460,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         : null;
 
     return { inTunePct, sharpCount, flatCount, avgTimingMs, steadyBeatPct, pitchCount: validPitch.length };
-  }, [pitchFrames, onsetTimings]);
+  }, [pitchFrames, onsetTimings, analysis.mode]);
 
   // Canvas height by view mode
   const canvasHeight = activeTab === 'dual' ? 276 : 220;
@@ -481,7 +525,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
           ctx.lineTo(x, topY + bandH);
           ctx.stroke();
 
-          if (m.hasRit) {
+          if (m.hasRit || m.hasAccel) {
             ctx.fillStyle = 'rgba(148, 163, 184, 0.09)';
             ctx.fillRect(x, topY, Math.max(2, xOfTime(m.endTime) - x), bandH);
           }
@@ -586,16 +630,48 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       );
 
       // Plot pitch deviation curve + color-coded stems & dots
+      // In whole-piece overview mode, aggregate into clean median buckets (~150 pts) to avoid dense confetti!
       if (pitchFrames.length > 0) {
-        const maxGapSec = Math.max(0.45, spanSec * 0.04);
+        const displayPitch: { time: number; cents: number }[] = [];
+        const maxBins = Math.max(90, Math.min(200, Math.floor(plotW / 2.6)));
+        if (!isZoomedPassage && pitchFrames.length > maxBins) {
+          const binSpan = spanSec / maxBins;
+          let idx = 0;
+          for (let b = 0; b < maxBins; b++) {
+            const bStart = startSec + b * binSpan;
+            const bEnd = bStart + binSpan;
+            const vals: number[] = [];
+            while (idx < pitchFrames.length && pitchFrames[idx].time < bStart) idx++;
+            let k = idx;
+            while (k < pitchFrames.length && pitchFrames[k].time <= bEnd) {
+              const c = pitchFrames[k].cents;
+              if (c !== null && Math.abs(c) <= 46) vals.push(c);
+              k++;
+            }
+            if (vals.length > 0) {
+              vals.sort((a, c2) => a - c2);
+              displayPitch.push({
+                time: bStart + binSpan * 0.5,
+                cents: vals[Math.floor(vals.length / 2)],
+              });
+            }
+          }
+        } else {
+          for (const p of pitchFrames) {
+            if (p.cents !== null && Math.abs(p.cents) <= 46) {
+              displayPitch.push({ time: p.time, cents: p.cents });
+            }
+          }
+        }
+
+        const maxGapSec = Math.max(0.55, spanSec * 0.04);
 
         // Connecting thin trajectory line
-        ctx.strokeStyle = 'rgba(226, 232, 240, 0.28)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.32)';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         let prevT = -999;
-        for (const p of pitchFrames) {
-          if (p.cents === null) continue;
+        for (const p of displayPitch) {
           const x = xOfTime(p.time);
           const y = yOfCents(p.cents);
           if (p.time - prevT > maxGapSec) ctx.moveTo(x, y);
@@ -605,10 +681,9 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         ctx.stroke();
 
         // Colored deviation stems + dots (Green = in tune, Rose = sharp, Sky = flat)
-        const dotR = isZoomedPassage ? 3.2 : 2.3;
+        const dotR = isZoomedPassage ? 3.2 : 2.4;
         const yZero = yOfCents(0);
-        for (const p of pitchFrames) {
-          if (p.cents === null) continue;
+        for (const p of displayPitch) {
           const c = p.cents;
           const x = xOfTime(p.time);
           const y = yOfCents(c);
@@ -766,15 +841,23 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
       if (windowMeasures.length >= 2) {
         const firstM = windowMeasures[0];
         const lastM = windowMeasures[windowMeasures.length - 1];
-        curvePts.push({ time: Math.max(startSec, firstM.startTime), pct: firstM.tempoDriftPct, isRit: firstM.hasRit });
+        curvePts.push({
+          time: Math.max(startSec, firstM.startTime),
+          pct: firstM.tempoDriftPct,
+          isRit: Boolean(firstM.hasRit || firstM.hasAccel),
+        });
         windowMeasures.forEach((m) => {
           curvePts.push({
             time: (m.startTime + m.endTime) / 2,
             pct: m.tempoDriftPct,
-            isRit: m.hasRit,
+            isRit: Boolean(m.hasRit || m.hasAccel),
           });
         });
-        curvePts.push({ time: Math.min(endSec, lastM.endTime), pct: lastM.tempoDriftPct, isRit: lastM.hasRit });
+        curvePts.push({
+          time: Math.min(endSec, lastM.endTime),
+          pct: lastM.tempoDriftPct,
+          isRit: Boolean(lastM.hasRit || lastM.hasAccel),
+        });
       } else {
         driftSeries.forEach((d) => {
           curvePts.push({ time: d.time, pct: d.value, isRit: false });
@@ -942,6 +1025,8 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
     return {
       measureNumber: m?.measureNumber ?? null,
       isRit: m?.hasRit ?? false,
+      isAccel: m?.hasAccel ?? false,
+      localKeyLabel: m?.localKeyLabel ?? null,
       pitch: p,
       targetFreq,
       onset: o,
@@ -1025,6 +1110,7 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
           <span className="flex shrink-0 items-center gap-1 font-bold text-amber-300 whitespace-nowrap">
             <Crosshair className="h-3.5 w-3.5" />
             {inspection.measureNumber !== null ? `m.${inspection.measureNumber} · ` : ''}
+            {inspection.localKeyLabel ? `${inspection.localKeyLabel} · ` : ''}
             {formatTimePrecise(inspectTime)}
           </span>
           <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
@@ -1035,7 +1121,8 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
             )}
             {windowStats.steadyBeatPct !== null && (
               <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300 whitespace-nowrap">
-                穩拍 {windowStats.steadyBeatPct}% (±{windowStats.avgTimingMs}ms)
+                穩拍 {windowStats.steadyBeatPct}%
+                <span className="hidden sm:inline"> (±{windowStats.avgTimingMs}ms)</span>
               </span>
             )}
           </div>
@@ -1076,7 +1163,9 @@ export const VisualPitchRhythmPanel: React.FC<VisualPitchRhythmPanelProps> = Rea
         <div className="h-5 leading-5 truncate whitespace-nowrap text-slate-200">
           <span className="text-slate-400">節奏：</span>
           {inspection.isRit ? (
-            <span className="text-slate-400">漸慢 (rit.)</span>
+            <span className="text-slate-400">漸慢／停頓 (rit.)</span>
+          ) : inspection.isAccel ? (
+            <span className="text-slate-400">漸快 (accel.)</span>
           ) : inspection.driftPct !== null ? (
             <strong
               className={

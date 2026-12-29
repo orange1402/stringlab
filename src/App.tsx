@@ -46,7 +46,7 @@ import { PassagePracticeScreen } from './components/PassagePracticeScreen';
 import { ScoreSheet } from './components/ScoreSheet';
 import { StickyTransportBar } from './components/StickyTransportBar';
 
-const SAMPLE_TAKE_ID = 'builtin-sample-haydn-v2';
+const SAMPLE_TAKE_ID = 'builtin-sample-haydn-v5';
 const SAMPLE_AUDIO_PATH = 'samples/Haydn_Op33_No3_Mvt4_Sample.mp3';
 const SAMPLE_SCORE_FILE = 'Haydn_Op33_No3_Mvt4_TheBird.musicxml';
 const SAMPLE_TITLE = '範例：海頓《鳥》第四樂章';
@@ -917,7 +917,7 @@ export function App() {
                           : 'bg-slate-800 text-slate-400'
                       }`}
                     >
-                      展開反覆 (207)
+                      展開反覆 (206)
                     </button>
                     <button
                       onClick={() => handleLoadHaydnScore('standard')}

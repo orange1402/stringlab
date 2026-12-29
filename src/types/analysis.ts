@@ -49,9 +49,14 @@ export interface ScoreMeasure {
   beatsPerMeasure: number;
   tempoBpm: number;
   hasRit: boolean;
+  hasAccel: boolean;
+  isRestBar: boolean;
+  localKeyRoot: string;
+  localKeyLabel: string;
   dynamicMark: string | null;
   expectedChroma: number[]; // length 12 normalized
   expectedMidis: number[];
+  onsetBeats: number[]; // unique written note onset beat offsets inside this measure
   staccatoRatio: number; // 0..1
 }
 
@@ -70,6 +75,8 @@ export interface ParsedScore {
   totalMeasures: number;
   totalBeats: number;
   defaultTempoBpm: number;
+  keyFifths?: number;
+  keyMode?: 'major' | 'minor';
   measures: ScoreMeasure[];
   sections: ScoreSection[];
   notes: ScoreNote[];
@@ -86,6 +93,11 @@ export interface MeasureAlignment {
   tempoDriftPct: number;
   pitchMatchScore: number; // 0..100
   hasRit: boolean;
+  hasAccel?: boolean;
+  beatsPerMeasure?: number;
+  localKeyRoot?: string;
+  localKeyLabel?: string;
+  onsetBeats?: number[];
 }
 
 export interface DrillSettings {

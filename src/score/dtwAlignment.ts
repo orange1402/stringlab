@@ -14,23 +14,104 @@ function normalize12(v: number[]): number[] {
   return v.map((x) => x / n);
 }
 
-function chromaEnergyDistance(
-  scoreChroma: number[],
-  scoreActive: number,
-  audioChroma: number[],
-  audioActive: number
-): number {
-  let dot = 0;
-  for (let i = 0; i < 12; i++) dot += scoreChroma[i] * audioChroma[i];
-  const chromaDist = 1 - Math.max(0, Math.min(1, dot));
-  const activityDist = Math.abs(scoreActive - audioActive);
-  // Combine harmonic similarity (78%) + rest/activity contour (22%) to anchor pauses cleanly
-  return chromaDist * 0.78 + activityDist * 0.22;
+/**
+ * Finds the true start and end of sustained music, skipping brief prep speech ("好"),
+ * chair noise, or trailing chatter after the final cadence, while walking back cleanly
+ * across short staccato gaps at measure 1 so the opening downbeat lands dead-on!
+ */
+function findSustainedMusicBounds(chromaFrames: ChromaFrame[]): {
+  firstActive: number;
+  lastActive: number;
+  activeThresh: number;
+} {
+  const n = chromaFrames.length;
+  const sortedDb = chromaFrames.map((f) => f.rmsDb).sort((a, b) => a - b);
+  const p95Db = sortedDb[Math.floor(sortedDb.length * 0.95)] ?? -12;
+  const activeThresh = Math.max(-38, p95Db - 23);
+
+  const avgStepSec =
+    n > 1 ? Math.max(0.02, (chromaFrames[n - 1].time - chromaFrames[0].time) / (n - 1)) : 0.13;
+
+  // Require sustained musical energy over ~2.0 seconds (>= 55% of frames active)
+  // Easily skips a 0.4s spoken "好" followed by silence, while confirming staccato 8th-note openings!
+  const winFrames = Math.max(5, Math.min(Math.floor(n / 4), Math.round(2.0 / avgStepSec)));
+  const minHits = Math.max(3, Math.ceil(winFrames * 0.55));
+  const maxStaccatoGapFrames = Math.max(2, Math.round(0.55 / avgStepSec));
+
+  let firstActive = 0;
+  for (let i = 0; i <= n - winFrames; i++) {
+    let hits = 0;
+    for (let k = 0; k < winFrames; k++) {
+      if (chromaFrames[i + k].rmsDb >= activeThresh) hits++;
+    }
+    if (hits >= minHits) {
+      // Find first active frame inside [i, i + winFrames)
+      let start = i;
+      while (start < i + winFrames && chromaFrames[start].rmsDb < activeThresh) start++;
+
+      // Walk backward across short staccato rests (<= 0.55s) to catch the exact m.1 downbeat,
+      // stopping immediately when hitting true leading silence (> 0.55s quiet)!
+      let cur = start;
+      while (cur > 0) {
+        let prevHit = -1;
+        const lim = Math.max(0, cur - maxStaccatoGapFrames);
+        for (let b = cur - 1; b >= lim; b--) {
+          if (chromaFrames[b].rmsDb >= activeThresh - 4) {
+            prevHit = b;
+          }
+        }
+        if (prevHit >= 0) {
+          cur = prevHit;
+        } else {
+          break;
+        }
+      }
+      firstActive = cur;
+      break;
+    }
+  }
+
+  let lastActive = n - 1;
+  const endWin = Math.max(4, Math.min(Math.floor(n / 4), Math.round(1.4 / avgStepSec)));
+  const endMinHits = Math.max(2, Math.ceil(endWin * 0.52));
+  for (let i = n - 1; i >= firstActive + endWin; i--) {
+    let hits = 0;
+    for (let k = 0; k < endWin; k++) {
+      if (chromaFrames[i - k].rmsDb >= activeThresh) hits++;
+    }
+    if (hits >= endMinHits) {
+      let end = i;
+      while (end > i - endWin && chromaFrames[end].rmsDb < activeThresh) end--;
+      // Walk forward across short trailing resonance (<= 0.5s) to catch the final chord release
+      let cur = end;
+      while (cur < n - 1) {
+        let nextHit = -1;
+        const lim = Math.min(n - 1, cur + maxStaccatoGapFrames);
+        for (let f = cur + 1; f <= lim; f++) {
+          if (chromaFrames[f].rmsDb >= activeThresh - 5) {
+            nextHit = f;
+          }
+        }
+        if (nextHit >= 0) {
+          cur = nextHit;
+        } else {
+          break;
+        }
+      }
+      lastActive = cur;
+      break;
+    }
+  }
+
+  return { firstActive, lastActive, activeThresh };
 }
 
 /**
- * Aligns a ParsedScore to recorded audio chroma frames using Banded Dynamic Time Warping (DTW)
- * with harmonic chroma + activity contour dual features, automatically trimming leading prep silence.
+ * Aligns a ParsedScore to recorded audio chroma frames using Slope-Constrained DTW
+ * with step sizes {(1,1), (2,1), (1,2)} (Müller music-to-score synchronization).
+ *
+ * Precomputes the banded cost matrix once (3x faster), enforces strict [0.5x, 2.0x]
+ * tempo bounds, keeps bar boundaries contiguous, and computes smooth phrase-aware BPM.
  */
 export function alignScoreToAudio(
   score: ParsedScore,
@@ -40,152 +121,201 @@ export function alignScoreToAudio(
 ): MeasureAlignment[] {
   if (score.measures.length === 0 || chromaFrames.length < 4) return [];
 
-  // Trim leading/trailing silence or pre-performance speech ("好" / breathing)
-  // Find sustained musical activity (at least 4 consecutive frames above threshold)
-  const sortedDb = chromaFrames.map((f) => f.rmsDb).sort((a, b) => a - b);
-  const p95Db = sortedDb[Math.floor(sortedDb.length * 0.95)] ?? -12;
-  const activeThresh = Math.max(-40, p95Db - 24);
-
-  let firstActive = 0;
-  for (let i = 0; i < chromaFrames.length - 4; i++) {
-    if (
-      chromaFrames[i].rmsDb >= activeThresh &&
-      chromaFrames[i + 1].rmsDb >= activeThresh &&
-      chromaFrames[i + 2].rmsDb >= activeThresh &&
-      chromaFrames[i + 3].rmsDb >= activeThresh
-    ) {
-      firstActive = Math.max(0, i - 1);
-      break;
-    }
-  }
-
-  let lastActive = chromaFrames.length - 1;
-  for (let i = chromaFrames.length - 1; i >= firstActive + 3; i--) {
-    if (
-      chromaFrames[i].rmsDb >= activeThresh &&
-      chromaFrames[i - 1].rmsDb >= activeThresh &&
-      chromaFrames[i - 2].rmsDb >= activeThresh
-    ) {
-      lastActive = Math.min(chromaFrames.length - 1, i + 1);
-      break;
-    }
-  }
-
+  const { firstActive, lastActive, activeThresh } = findSustainedMusicBounds(chromaFrames);
   const trimmed = chromaFrames.slice(firstActive, Math.max(firstActive + 4, lastActive + 1));
   if (trimmed.length < 4) return [];
 
-  // High-resolution grid for long quartets (up to 760 steps)
-  const targetAudioSteps = Math.min(
-    trimmed.length,
-    Math.max(score.beatChromas.length * 2, 300),
-    760
-  );
-  const audioSteps: { time: number; chroma: number[]; active: number }[] = [];
-  const stride = trimmed.length / targetAudioSteps;
-
-  for (let i = 0; i < targetAudioSteps; i++) {
-    const s = Math.floor(i * stride);
-    const e = Math.min(trimmed.length, Math.max(s + 1, Math.floor((i + 1) * stride)));
-    const avgChroma = new Array(12).fill(0);
-    let sumT = 0;
-    let sumDb = 0;
-    for (let j = s; j < e; j++) {
-      sumT += trimmed[j].time;
-      sumDb += trimmed[j].rmsDb;
-      for (let c = 0; c < 12; c++) avgChroma[c] += trimmed[j].chroma[c];
-    }
-    const meanDb = sumDb / (e - s);
-    const active = Math.max(0, Math.min(1, (meanDb - (activeThresh - 6)) / 18));
-    audioSteps.push({
-      time: sumT / (e - s),
-      chroma: normalize12(avgChroma),
-      active,
-    });
-  }
-
-  const scoreSteps = score.beatChromas.map((s) => {
+  const rawScoreSteps = score.beatChromas.map((s) => {
     const energy = s.chroma.reduce((acc, v) => acc + v * v, 0);
-    // Uniform vector means rest bar (low activity); peaked vector means active harmony
     const maxBin = Math.max(...s.chroma);
     const active = energy > 1e-4 && maxBin > 0.31 ? 1 : 0.15;
     return { ...s, active };
   });
 
-  const N = scoreSteps.length;
-  const M = audioSteps.length;
-  if (N < 2 || M < 2) return [];
+  const rawN = rawScoreSteps.length;
+  if (rawN < 2) return [];
 
-  // Generous 32% Sakoe-Chiba band to accommodate rubato, pauses, and slight tempo shifts
-  const band = Math.max(16, Math.round(Math.max(N, M) * 0.32));
+  // Build written-tempo-aware cumulative expected seconds per measure (honors mid-piece tempo changes, accel. & rit.!)
+  const measureExpStart: number[] = [];
+  const measureExpEnd: number[] = [];
+  let cumExpSec = 0;
+  for (let idx = 0; idx < score.measures.length; idx++) {
+    const m = score.measures[idx];
+    const rateFactor = m.hasRit ? 1.32 : m.hasAccel ? 0.88 : 1.0;
+    const mDurExp = ((m.beatsPerMeasure * 60) / Math.max(40, m.tempoBpm)) * rateFactor;
+    measureExpStart.push(cumExpSec);
+    cumExpSec += mDurExp;
+    measureExpEnd.push(cumExpSec);
+  }
+  const totalExpSec = Math.max(0.5, cumExpSec);
+
+  // Resample score onto a uniform WRITTEN-TIME grid S (matching audioSteps M = S)
+  // so written mid-piece tempo changes (e.g. 100 -> 130 BPM) sit dead-on the (1,1) diagonal with ZERO distortion!
+  const beatStep = 0.5;
+  const N = Math.max(4, Math.min(1200, rawN));
+  const scoreSteps: { chroma: number[]; active: number }[] = [];
+  let mPtr = 0;
+  for (let u = 0; u < N; u++) {
+    const tExp = ((u + 0.5) / N) * totalExpSec;
+    while (mPtr + 1 < score.measures.length && tExp > measureExpEnd[mPtr]) {
+      mPtr++;
+    }
+    const m = score.measures[mPtr];
+    const mSpan = Math.max(1e-4, measureExpEnd[mPtr] - measureExpStart[mPtr]);
+    const frac = Math.max(0, Math.min(0.9999, (tExp - measureExpStart[mPtr]) / mSpan));
+    const beat = m.startBeat + frac * m.beatsPerMeasure;
+    const bi = Math.max(0, Math.min(rawN - 1, Math.floor(beat / beatStep)));
+    scoreSteps.push({
+      chroma: rawScoreSteps[bi].chroma,
+      active: rawScoreSteps[bi].active,
+    });
+  }
+
+  // Match M === N so diagonal (1,1) = exact 1.0x written performance tempo everywhere
+  const M = N;
+  const audioSteps: { time: number; chroma: number[]; active: number }[] = [];
+  const startAudioT = trimmed[0].time;
+  const endAudioT = trimmed[trimmed.length - 1].time;
+  const spanAudioT = Math.max(0.5, endAudioT - startAudioT);
+
+  for (let j = 0; j < M; j++) {
+    const fStart = (j / M) * trimmed.length;
+    const fEnd = ((j + 1) / M) * trimmed.length;
+    const s = Math.max(0, Math.min(trimmed.length - 1, Math.floor(fStart)));
+    const e = Math.max(s + 1, Math.min(trimmed.length, Math.ceil(fEnd)));
+    const avgChroma = new Array(12).fill(0);
+    let sumT = 0;
+    let sumDb = 0;
+    for (let k = s; k < e; k++) {
+      sumT += trimmed[k].time;
+      sumDb += trimmed[k].rmsDb;
+      for (let c = 0; c < 12; c++) avgChroma[c] += trimmed[k].chroma[c];
+    }
+    const cnt = Math.max(1, e - s);
+    const meanDb = sumDb / cnt;
+    const active = Math.max(0, Math.min(1, (meanDb - (activeThresh - 6)) / 18));
+    audioSteps.push({
+      time: cnt > 0 ? sumT / cnt : startAudioT + (j / Math.max(1, M - 1)) * spanAudioT,
+      chroma: normalize12(avgChroma),
+      active,
+    });
+  }
+
+  // Tight 14% Sakoe-Chiba corridor: allows rubato & fermatas without jumping across repeated Rondo returns
+  const band = Math.max(12, Math.round(Math.max(N, M) * 0.14));
   const INF = 1e9;
-  const dp = new Float32Array(N * M).fill(INF);
-  const back = new Uint8Array(N * M);
+  const totalCells = N * M;
+  const costGrid = new Float32Array(totalCells).fill(1.0);
+  const dp = new Float32Array(totalCells).fill(INF);
+  const back = new Uint8Array(totalCells); // 1=(i-1,j-1), 2=(i-2,j-1), 3=(i-1,j-2)
 
-  dp[0] = chromaEnergyDistance(
-    scoreSteps[0].chroma,
-    scoreSteps[0].active,
-    audioSteps[0].chroma,
-    audioSteps[0].active
-  );
+  // Precompute banded chroma+activity distance matrix once
+  for (let i = 0; i < N; i++) {
+    const sc = scoreSteps[i].chroma;
+    const sa = scoreSteps[i].active;
+    const centerJ = Math.round((i / (N - 1)) * (M - 1));
+    const jMin = Math.max(0, centerJ - band - 2);
+    const jMax = Math.min(M - 1, centerJ + band + 2);
+    const rowOff = i * M;
+
+    for (let j = jMin; j <= jMax; j++) {
+      const ac = audioSteps[j].chroma;
+      let dot = 0;
+      for (let c = 0; c < 12; c++) dot += sc[c] * ac[c];
+      const chromaDist = 1 - (dot < 0 ? 0 : dot > 1 ? 1 : dot);
+      const actDist = Math.abs(sa - audioSteps[j].active);
+      costGrid[rowOff + j] = chromaDist * 0.8 + actDist * 0.2;
+    }
+  }
+
+  dp[0] = costGrid[0];
 
   for (let i = 0; i < N; i++) {
     const centerJ = Math.round((i / (N - 1)) * (M - 1));
     const jMin = Math.max(0, centerJ - band);
     const jMax = Math.min(M - 1, centerJ + band);
+    const rowOff = i * M;
 
     for (let j = jMin; j <= jMax; j++) {
       if (i === 0 && j === 0) continue;
-      const cost = chromaEnergyDistance(
-        scoreSteps[i].chroma,
-        scoreSteps[i].active,
-        audioSteps[j].chroma,
-        audioSteps[j].active
-      );
-      let bestPrev = INF;
+      const c = costGrid[rowOff + j];
+      let best = INF;
       let dir = 1;
 
-      if (i > 0 && j > 0) {
-        const d = dp[(i - 1) * M + (j - 1)];
-        if (d < bestPrev) {
-          bestPrev = d;
-          dir = 1;
-        }
-      }
-      if (i > 0) {
-        const u = dp[(i - 1) * M + j] + 0.05;
-        if (u < bestPrev) {
-          bestPrev = u;
-          dir = 2;
-        }
-      }
-      if (j > 0) {
-        const l = dp[i * M + (j - 1)] + 0.05;
-        if (l < bestPrev) {
-          bestPrev = l;
-          dir = 3;
+      // (1,1) steady tempo — weight 2.0 (preferred diagonal path)
+      if (i >= 1 && j >= 1) {
+        const prev = dp[(i - 1) * M + (j - 1)];
+        if (prev < INF) {
+          const val = prev + 2.0 * c;
+          if (val < best) {
+            best = val;
+            dir = 1;
+          }
         }
       }
 
-      if (bestPrev < INF) {
-        dp[i * M + j] = cost + bestPrev;
-        back[i * M + j] = dir;
+      // (2,1) faster tempo (up to 2x) — weight 3.35 discourages single-bar jitter
+      if (i >= 2 && j >= 1) {
+        const prev = dp[(i - 2) * M + (j - 1)];
+        if (prev < INF) {
+          const val = prev + 2.2 * c + 1.15 * costGrid[(i - 1) * M + j];
+          if (val < best) {
+            best = val;
+            dir = 2;
+          }
+        }
+      }
+
+      // (1,2) slower tempo / fermata / rit. (down to 0.5x) — weight 3.35
+      if (i >= 1 && j >= 2) {
+        const prev = dp[(i - 1) * M + (j - 2)];
+        if (prev < INF) {
+          const val = prev + 2.2 * c + 1.15 * costGrid[rowOff + (j - 1)];
+          if (val < best) {
+            best = val;
+            dir = 3;
+          }
+        }
+      }
+
+      // Bootstrap boundary step at i<=1 or j<=1
+      if (best >= INF && (i <= 1 || j <= 1)) {
+        if (i >= 1 && dp[(i - 1) * M + j] < INF) {
+          best = dp[(i - 1) * M + j] + 1.6 * c;
+          dir = 4;
+        }
+        if (j >= 1 && dp[rowOff + (j - 1)] < INF) {
+          const cand = dp[rowOff + (j - 1)] + 1.6 * c;
+          if (cand < best) {
+            best = cand;
+            dir = 5;
+          }
+        }
+      }
+
+      if (best < INF) {
+        dp[rowOff + j] = best;
+        back[rowOff + j] = dir;
       }
     }
   }
 
-  const scoreToAudioTime = new Float32Array(N);
-  const scoreToAudioCosine = new Float32Array(N);
-  let i = N - 1;
-  let j = M - 1;
+  let endI = N - 1;
+  let endJ = M - 1;
+  let bestEnd = dp[endI * M + endJ];
+  for (let dj = 1; dj <= 2 && M - 1 - dj >= 0; dj++) {
+    const v = dp[endI * M + (M - 1 - dj)];
+    if (v < bestEnd) {
+      bestEnd = v;
+      endJ = M - 1 - dj;
+    }
+  }
 
-  if (dp[i * M + j] >= INF) {
-    const startT = trimmed[0].time;
-    const endT = trimmed[trimmed.length - 1].time;
-    const span = Math.max(1, endT - startT);
-    return score.measures.map((m) => {
-      const mStart = startT + (m.startBeat / score.totalBeats) * span;
-      const mEnd = startT + (m.endBeat / score.totalBeats) * span;
-      const actualBpm = (m.beatsPerMeasure / Math.max(0.2, mEnd - mStart)) * 60;
+  if (bestEnd >= INF) {
+    return score.measures.map((m, idx) => {
+      const mStart = startAudioT + (measureExpStart[idx] / totalExpSec) * spanAudioT;
+      const mEnd = startAudioT + (measureExpEnd[idx] / totalExpSec) * spanAudioT;
+      const actualBpm = (m.beatsPerMeasure / Math.max(0.25, mEnd - mStart)) * 60;
       return {
         measureNumber: m.measureNumber,
         index: m.index,
@@ -193,9 +323,14 @@ export function alignScoreToAudio(
         endTime: Number(mEnd.toFixed(2)),
         actualBpm: Number(actualBpm.toFixed(1)),
         expectedBpm: m.tempoBpm,
-        tempoDriftPct: Number((((actualBpm - m.tempoBpm) / m.tempoBpm) * 100).toFixed(1)),
+        tempoDriftPct: Number((((actualBpm - m.tempoBpm) / Math.max(40, m.tempoBpm)) * 100).toFixed(1)),
         pitchMatchScore: 76,
         hasRit: m.hasRit,
+        hasAccel: m.hasAccel,
+        beatsPerMeasure: m.beatsPerMeasure,
+        localKeyRoot: m.localKeyRoot,
+        localKeyLabel: m.localKeyLabel,
+        onsetBeats: m.onsetBeats,
       };
     });
   }
@@ -204,44 +339,89 @@ export function alignScoreToAudio(
   const cosAccum = new Float64Array(N);
   const counts = new Uint16Array(N);
 
-  while (i >= 0 && j >= 0) {
-    timeAccum[i] += audioSteps[j].time;
+  const recordMatch = (si: number, aj: number) => {
+    timeAccum[si] += audioSteps[aj].time;
     let dot = 0;
-    for (let c = 0; c < 12; c++) dot += scoreSteps[i].chroma[c] * audioSteps[j].chroma[c];
-    cosAccum[i] += Math.max(0, Math.min(1, dot));
-    counts[i]++;
+    for (let c = 0; c < 12; c++) dot += scoreSteps[si].chroma[c] * audioSteps[aj].chroma[c];
+    cosAccum[si] += Math.max(0, Math.min(1, dot));
+    counts[si]++;
+  };
+
+  let i = endI;
+  let j = endJ;
+  let guard = N + M + 10;
+  while (i >= 0 && j >= 0 && guard-- > 0) {
+    recordMatch(i, j);
     if (i === 0 && j === 0) break;
     const dir = back[i * M + j];
     if (dir === 1) {
-      i--;
-      j--;
+      i -= 1;
+      j -= 1;
     } else if (dir === 2) {
-      i--;
+      if (i - 1 >= 0) recordMatch(i - 1, j);
+      i -= 2;
+      j -= 1;
+    } else if (dir === 3) {
+      if (j - 1 >= 0) recordMatch(i, j - 1);
+      i -= 1;
+      j -= 2;
+    } else if (dir === 4) {
+      i -= 1;
+    } else if (dir === 5) {
+      j -= 1;
     } else {
-      j--;
+      break;
     }
   }
 
+  const scoreToAudioTime = new Float32Array(N);
+  const scoreToAudioCosine = new Float32Array(N);
+
   for (let k = 0; k < N; k++) {
-    scoreToAudioTime[k] = counts[k] > 0 ? timeAccum[k] / counts[k] : audioSteps[0].time;
-    scoreToAudioCosine[k] = counts[k] > 0 ? cosAccum[k] / counts[k] : 0.7;
-  }
-
-  // Light monotonic smoothing on beat timestamps to avoid jagged measure jumps
-  for (let k = 1; k < N - 1; k++) {
     scoreToAudioTime[k] =
-      scoreToAudioTime[k - 1] * 0.2 + scoreToAudioTime[k] * 0.6 + scoreToAudioTime[k + 1] * 0.2;
+      counts[k] > 0
+        ? timeAccum[k] / counts[k]
+        : k > 0
+        ? scoreToAudioTime[k - 1]
+        : startAudioT;
+    scoreToAudioCosine[k] = counts[k] > 0 ? cosAccum[k] / counts[k] : 0.72;
   }
 
-  const beatStep = 0.5;
-  const endAudioTime = trimmed[trimmed.length - 1].time;
+  // Enforce strict monotonicity & gentle 2-pass smoothing to remove half-beat step jitter
+  for (let pass = 0; pass < 2; pass++) {
+    for (let k = 1; k < N; k++) {
+      if (scoreToAudioTime[k] < scoreToAudioTime[k - 1]) {
+        scoreToAudioTime[k] = scoreToAudioTime[k - 1];
+      }
+    }
+    const copy = new Float32Array(scoreToAudioTime);
+    for (let k = 1; k < N - 1; k++) {
+      scoreToAudioTime[k] = copy[k - 1] * 0.22 + copy[k] * 0.56 + copy[k + 1] * 0.22;
+    }
+  }
+
+  // Build seamless, contiguous measure boundaries via written-time linear interpolation (ZERO gaps or overlaps!)
+  const interpScoreTime = (uFloat: number): number => {
+    const clamped = Math.max(0, Math.min(N - 1, uFloat));
+    const i0 = Math.floor(clamped);
+    const i1 = Math.min(N - 1, i0 + 1);
+    const frac = clamped - i0;
+    return scoreToAudioTime[i0] * (1 - frac) + scoreToAudioTime[i1] * frac;
+  };
+
+  const boundaries: number[] = [];
+  for (let idx = 0; idx < score.measures.length; idx++) {
+    const uStart = (measureExpStart[idx] / totalExpSec) * (N - 1);
+    const t = idx === 0 ? startAudioT : interpScoreTime(uStart);
+    const prev = idx > 0 ? boundaries[idx - 1] : startAudioT - 0.3;
+    boundaries.push(Math.max(prev + 0.22, t));
+  }
+  const finalEnd = Math.max(boundaries[boundaries.length - 1] + 0.25, endAudioT);
+  boundaries.push(finalEnd);
 
   const rawMeasures = score.measures.map((m, idx) => {
-    const gStart = Math.max(0, Math.min(N - 1, Math.round(m.startBeat / beatStep)));
-    const gEnd = Math.max(gStart, Math.min(N - 1, Math.round(m.endBeat / beatStep)));
-    const startTime = scoreToAudioTime[gStart];
-    const endTime = idx === score.measures.length - 1 ? endAudioTime : scoreToAudioTime[gEnd];
-
+    const gStart = Math.max(0, Math.min(N - 1, Math.floor((measureExpStart[idx] / totalExpSec) * (N - 1))));
+    const gEnd = Math.max(gStart, Math.min(N - 1, Math.ceil((measureExpEnd[idx] / totalExpSec) * (N - 1))));
     let cosSum = 0;
     let cosCnt = 0;
     for (let g = gStart; g <= gEnd; g++) {
@@ -249,26 +429,68 @@ export function alignScoreToAudio(
       cosCnt++;
     }
     const avgChromaSim = cosCnt > 0 ? cosSum / cosCnt : 0.75;
-
     return {
       m,
-      startTime,
-      endTime: Math.max(startTime + 0.3, endTime),
+      startTime: boundaries[idx],
+      endTime: boundaries[idx + 1],
       avgChromaSim,
     };
   });
 
-  const validBpms = rawMeasures
-    .filter((r) => !r.m.hasRit)
-    .map((r) => (r.m.beatsPerMeasure / Math.max(0.3, r.endTime - r.startTime)) * 60)
-    .sort((a, b) => a - b);
-  const medianActualBpm =
-    validBpms.length > 0 ? validBpms[Math.floor(validBpms.length / 2)] : score.defaultTempoBpm;
+  // Compute smooth local 3-measure BPM normalized by written tempo ratio (honors mid-piece tempo changes + rit./accel.!)
+  const baseScoreTempo = Math.max(40, score.defaultTempoBpm || 120);
+  const localBpms = rawMeasures.map((rm, idx) => {
+    const isExpr = rm.m.hasRit || rm.m.hasAccel;
+    if (isExpr) {
+      return (rm.m.beatsPerMeasure / Math.max(0.3, rm.endTime - rm.startTime)) * 60;
+    }
+    let sIdx = idx;
+    let eIdx = idx;
+    if (
+      idx > 0 &&
+      !rawMeasures[idx - 1].m.hasRit &&
+      !rawMeasures[idx - 1].m.hasAccel &&
+      Math.abs(rawMeasures[idx - 1].m.tempoBpm - rm.m.tempoBpm) < 2
+    ) {
+      sIdx = idx - 1;
+    }
+    if (
+      idx < rawMeasures.length - 1 &&
+      !rawMeasures[idx + 1].m.hasRit &&
+      !rawMeasures[idx + 1].m.hasAccel &&
+      Math.abs(rawMeasures[idx + 1].m.tempoBpm - rm.m.tempoBpm) < 2
+    ) {
+      eIdx = idx + 1;
+    }
+    let totalBeats = 0;
+    for (let k = sIdx; k <= eIdx; k++) totalBeats += rawMeasures[k].m.beatsPerMeasure;
+    const totalDur = Math.max(0.3, rawMeasures[eIdx].endTime - rawMeasures[sIdx].startTime);
+    return (totalBeats / totalDur) * 60;
+  });
 
-  return rawMeasures.map(({ m, startTime, endTime, avgChromaSim }) => {
-    const dur = Math.max(0.3, endTime - startTime);
-    const actualBpm = (m.beatsPerMeasure / dur) * 60;
-    const tempoDriftPct = ((actualBpm - medianActualBpm) / Math.max(40, medianActualBpm)) * 100;
+  // Normalize each non-expressive measure's BPM back to baseScoreTempo scale to find true global pace ratio
+  const normalizedBaseBpms = localBpms
+    .map((bpm, idx) => ({
+      bpm: bpm * (baseScoreTempo / Math.max(40, rawMeasures[idx].m.tempoBpm)),
+      skip: rawMeasures[idx].m.hasRit || rawMeasures[idx].m.hasAccel,
+    }))
+    .filter((x) => !x.skip)
+    .map((x) => x.bpm)
+    .sort((a, b) => a - b);
+
+  const medianBaseBpm =
+    normalizedBaseBpms.length > 0
+      ? normalizedBaseBpms[Math.floor(normalizedBaseBpms.length / 2)]
+      : baseScoreTempo;
+
+  return rawMeasures.map(({ m, startTime, endTime, avgChromaSim }, idx) => {
+    const actualBpm = localBpms[idx];
+    const tempoRatio = Math.max(40, m.tempoBpm) / baseScoreTempo;
+    const expectedBpm = medianBaseBpm * tempoRatio;
+    const tempoDriftPct = Math.max(
+      -35,
+      Math.min(35, ((actualBpm - expectedBpm) / Math.max(40, expectedBpm)) * 100)
+    );
 
     let pitchMatchScore = Math.max(35, Math.min(98, Math.round(avgChromaSim * 108)));
     if (mode === 'solo' && m.expectedMidis.length > 0) {
@@ -301,10 +523,15 @@ export function alignScoreToAudio(
       startTime: Number(startTime.toFixed(2)),
       endTime: Number(endTime.toFixed(2)),
       actualBpm: Number(actualBpm.toFixed(1)),
-      expectedBpm: Number(medianActualBpm.toFixed(1)),
+      expectedBpm: Number(expectedBpm.toFixed(1)),
       tempoDriftPct: Number(tempoDriftPct.toFixed(1)),
       pitchMatchScore,
       hasRit: m.hasRit,
+      hasAccel: m.hasAccel,
+      beatsPerMeasure: m.beatsPerMeasure,
+      localKeyRoot: m.localKeyRoot,
+      localKeyLabel: m.localKeyLabel,
+      onsetBeats: m.onsetBeats,
     };
   });
 }

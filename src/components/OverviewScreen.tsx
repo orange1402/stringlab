@@ -67,9 +67,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(
-    analysis.missions[0]?.id ?? null
-  );
+  // Start null so the sheet music opens cleanly on Page 1 (m.1-32) instead of jumping mid-piece on cold load!
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [calibrateMode, setCalibrateMode] = useState(false);
   const [calibrateToast, setCalibrateToast] = useState<string | null>(null);
 

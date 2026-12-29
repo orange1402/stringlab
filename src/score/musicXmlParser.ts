@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { ParsedScore, ScoreMeasure, ScoreNote, ScoreSection } from '../types/analysis';
+import { estimateKeyFromChroma, NOTE_NAMES } from '../audio/intonation';
 
 const STEP_TO_SEMITONE: Record<string, number> = {
   C: 0,
@@ -82,6 +83,10 @@ export function parseMusicXml(rawXml: string): ParsedScore {
   let currentBeatsPerMeasure = 4;
   let currentTempo = 120;
   let runningBeat = 0;
+  let keyFifths: number | undefined;
+  let keyMode: 'major' | 'minor' | undefined;
+  let currentKeyFifths: number | undefined;
+  let currentKeyMode: 'major' | 'minor' | undefined;
 
   interface MeasureMeta {
     measureNumber: number;
@@ -91,9 +96,13 @@ export function parseMusicXml(rawXml: string): ParsedScore {
     beatsPerMeasure: number;
     tempoBpm: number;
     hasRit: boolean;
+    hasAccel: boolean;
+    keyFifths?: number;
+    keyMode?: 'major' | 'minor';
     dynamicMark: string | null;
     chromaAccum: number[];
     midis: Set<number>;
+    onsetBeatsSet: Set<number>;
     totalNotes: number;
     staccatoNotes: number;
   }
@@ -110,6 +119,21 @@ export function parseMusicXml(rawXml: string): ParsedScore {
     const rehText = mEl.querySelector('direction-type > rehearsal')?.textContent?.trim();
     if (rehText) {
       rehearsalStarts.push({ measureNumber, label: rehText });
+    }
+
+    // Track initial AND mid-piece key signature changes (<attributes><key><fifths>)
+    const fifthsEl = mEl.querySelector('attributes > key > fifths');
+    if (fifthsEl?.textContent) {
+      const kf = parseInt(fifthsEl.textContent, 10);
+      if (Number.isFinite(kf) && kf >= -7 && kf <= 7) {
+        currentKeyFifths = kf;
+        if (keyFifths === undefined) keyFifths = kf;
+      }
+    }
+    const modeEl = mEl.querySelector('attributes > key > mode')?.textContent?.trim().toLowerCase();
+    if (modeEl === 'major' || modeEl === 'minor') {
+      currentKeyMode = modeEl;
+      if (keyMode === undefined) keyMode = modeEl;
     }
 
     const divEl = mEl.querySelector('attributes > divisions');
@@ -141,13 +165,17 @@ export function parseMusicXml(rawXml: string): ParsedScore {
       }
     }
 
-    // Check ritardando / rallentando / fermata
+    // Check ritardando / rallentando / fermata AND accelerando / stringendo / più mosso
     const wordsText = Array.from(mEl.querySelectorAll('direction-type > words'))
       .map((w) => w.textContent?.toLowerCase() ?? '')
       .join(' ');
     const hasRit =
-      /\b(rit|rall|allarg|meno mosso|rubato|poco rit)/.test(wordsText) ||
+      /\b(rit|rall|allarg|meno mosso|rubato|poco rit|calando|morendo|smorz|lentando)/.test(wordsText) ||
       mEl.querySelector('notations > fermata') !== null;
+    const hasAccel =
+      /\b(accel|stringendo|piu mosso|più mosso|animato|stretto|incalzando|affrettando|molto allegro|presto)/.test(
+        wordsText
+      ) && idx > 0;
 
     // Check dynamics
     const dynChild = mEl.querySelector('direction-type > dynamics')?.firstElementChild;
@@ -161,9 +189,13 @@ export function parseMusicXml(rawXml: string): ParsedScore {
       beatsPerMeasure: currentBeatsPerMeasure,
       tempoBpm: currentTempo,
       hasRit,
+      hasAccel,
+      keyFifths: currentKeyFifths,
+      keyMode: currentKeyMode,
       dynamicMark,
       chromaAccum: new Array(12).fill(0),
       midis: new Set<number>(),
+      onsetBeatsSet: new Set<number>(),
       totalNotes: 0,
       staccatoNotes: 0,
     };
@@ -198,7 +230,22 @@ export function parseMusicXml(rawXml: string): ParsedScore {
       const meta = measureMap.get(mIdx);
       if (!meta) return;
 
-      const divEl = mEl.querySelector('attributes > divisions');
+      // Track initial AND mid-piece key signature changes (<attributes><key><fifths>)
+    const fifthsEl = mEl.querySelector('attributes > key > fifths');
+    if (fifthsEl?.textContent) {
+      const kf = parseInt(fifthsEl.textContent, 10);
+      if (Number.isFinite(kf) && kf >= -7 && kf <= 7) {
+        currentKeyFifths = kf;
+        if (keyFifths === undefined) keyFifths = kf;
+      }
+    }
+    const modeEl = mEl.querySelector('attributes > key > mode')?.textContent?.trim().toLowerCase();
+    if (modeEl === 'major' || modeEl === 'minor') {
+      currentKeyMode = modeEl;
+      if (keyMode === undefined) keyMode = modeEl;
+    }
+
+    const divEl = mEl.querySelector('attributes > divisions');
       if (divEl?.textContent) {
         const d = parseInt(divEl.textContent, 10);
         if (d > 0) partDivisions = d;
@@ -264,6 +311,7 @@ export function parseMusicXml(rawXml: string): ParsedScore {
         meta.totalNotes++;
         if (isStaccato) meta.staccatoNotes++;
         meta.midis.add(midi);
+        meta.onsetBeatsSet.add(Math.round(noteStart * 16) / 16);
 
         // Weight fundamental + gentle 5th harmonic into expected chroma
         const weight = Math.min(2.0, durBeats) * (partIndex === 0 ? 1.25 : 1.0);
@@ -282,19 +330,76 @@ export function parseMusicXml(rawXml: string): ParsedScore {
     });
   });
 
-  const measures: ScoreMeasure[] = measureList.map((m) => ({
-    measureNumber: m.measureNumber,
-    index: m.index,
-    startBeat: m.startBeat,
-    endBeat: m.endBeat,
-    beatsPerMeasure: m.beatsPerMeasure,
-    tempoBpm: m.tempoBpm,
-    hasRit: m.hasRit,
-    dynamicMark: m.dynamicMark,
-    expectedChroma: normalizeChroma(m.chromaAccum),
-    expectedMidis: Array.from(m.midis).sort((a, b) => a - b),
-    staccatoRatio: m.totalNotes > 0 ? m.staccatoNotes / m.totalNotes : 0,
-  }));
+  // Estimate per-measure local tonal center (honors both mid-piece key signatures AND chromatic modulations!)
+  const measures: ScoreMeasure[] = measureList.map((m, idx) => {
+    // Accumulate a 5-bar local score chroma window (idx-1..idx+3, weighting current measure 1.4x),
+    // staying strictly within the same printed key-signature segment so mid-piece key changes never bleed across barlines!
+    const localChroma = new Array<number>(12).fill(0);
+    const wStart = Math.max(0, idx - 1);
+    const wEnd = Math.min(measureList.length - 1, idx + 3);
+    for (let k = wStart; k <= wEnd; k++) {
+      if (measureList[k].keyFifths !== m.keyFifths) continue;
+      const w = k === idx ? 1.4 : 1.0;
+      for (let c = 0; c < 12; c++) localChroma[c] += measureList[k].chromaAccum[c] * w;
+    }
+
+    // Detect if the window stays in the printed key signature or modulates cleanly
+    const sigKey =
+      m.keyFifths !== undefined
+        ? estimateKeyFromChroma(localChroma, m.keyFifths, m.keyMode)
+        : null;
+    const freeKey = estimateKeyFromChroma(localChroma);
+
+    // Check accidental density outside printed key signature to detect true modulations (e.g. A minor / G major / C minor)
+    let localKeyRoot = sigKey?.root ?? freeKey.root;
+    let localKeyLabel = sigKey?.keyLabel ?? freeKey.keyLabel;
+    if (m.keyFifths !== undefined) {
+      const majPc = ((m.keyFifths * 7) % 12 + 12) % 12;
+      const diatonic = new Set([0, 2, 4, 5, 7, 9, 11].map((s) => (majPc + s) % 12));
+      let totalE = 0;
+      let outOfKeyE = 0;
+      for (let c = 0; c < 12; c++) {
+        totalE += localChroma[c];
+        if (!diatonic.has(c)) outOfKeyE += localChroma[c];
+      }
+      // Require stronger chromatic evidence (>= 22%) when an explicit <mode> is printed on the score,
+      // and >= 14% for unlabeled classical scores with internal modulations (e.g. Haydn G major / C minor)
+      const modThresh = m.keyMode !== undefined ? 0.22 : 0.14;
+      if (totalE > 0 && outOfKeyE / totalE >= modThresh) {
+        localKeyRoot = freeKey.root;
+        localKeyLabel = freeKey.keyLabel;
+      } else if (m.keyMode === undefined) {
+        // Check relative minor when printed fifths=0 and A-minor dominates
+        const minPc = (majPc + 9) % 12;
+        if (freeKey.root === NOTE_NAMES[minPc] && freeKey.keyLabel.includes('小調')) {
+          localKeyRoot = freeKey.root;
+          localKeyLabel = freeKey.keyLabel;
+        }
+      }
+    }
+
+    const isRestBar = m.totalNotes === 0;
+    const isFinalBar = idx === measureList.length - 1;
+
+    return {
+      measureNumber: m.measureNumber,
+      index: m.index,
+      startBeat: m.startBeat,
+      endBeat: m.endBeat,
+      beatsPerMeasure: m.beatsPerMeasure,
+      tempoBpm: m.tempoBpm,
+      hasRit: m.hasRit || isRestBar || isFinalBar,
+      hasAccel: m.hasAccel,
+      isRestBar,
+      localKeyRoot,
+      localKeyLabel,
+      dynamicMark: m.dynamicMark,
+      expectedChroma: normalizeChroma(m.chromaAccum),
+      expectedMidis: Array.from(m.midis).sort((a, b) => a - b),
+      onsetBeats: Array.from(m.onsetBeatsSet).sort((a, b) => a - b),
+      staccatoRatio: m.totalNotes > 0 ? m.staccatoNotes / m.totalNotes : 0,
+    };
+  });
 
   const beatChromas = gridChromas.map((vec, g) => ({
     beat: g * beatStep,
@@ -338,6 +443,8 @@ export function parseMusicXml(rawXml: string): ParsedScore {
     totalMeasures: measures.length,
     totalBeats,
     defaultTempoBpm: measures[0]?.tempoBpm ?? 120,
+    keyFifths,
+    keyMode,
     measures,
     sections,
     notes: allNotes,
