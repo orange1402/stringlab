@@ -88,7 +88,7 @@ function computePeaks(samples: Float32Array, numBins: number): Float32Array {
   return peaks;
 }
 
-export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = ({
+export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = React.memo(({
   mode,
   defaultCategory,
   targetBpm,
@@ -107,7 +107,26 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = (
       : 'waveform';
 
   const [activeTab, setActiveTab] = useState<CompareTab>(initialTab);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Re-render HiDPI canvas crisply when window/iPad orientation width changes
+  useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastW = Math.round(el.getBoundingClientRect().width);
+    setContainerWidth(lastW);
+    const ro = new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.contentRect.width ?? 0);
+      if (w > 0 && Math.abs(w - lastW) >= 8) {
+        lastW = w;
+        setContainerWidth(w);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Extract normalized Before & After passage slices
   const beforePitch: PitchFrame[] = useMemo(
@@ -464,6 +483,7 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = (
     beforeEnd,
     targetBpm,
     afterAnalysis.metrics.duration,
+    containerWidth,
   ]);
 
   return (
@@ -509,7 +529,7 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = (
       </div>
 
       {/* High-DPI Comparison Canvas */}
-      <div className="overflow-hidden rounded-xl border border-slate-800">
+      <div ref={canvasWrapRef} className="overflow-hidden rounded-xl border border-slate-800">
         <canvas ref={canvasRef} className="block h-[178px] w-full" />
       </div>
 
@@ -540,4 +560,4 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = (
       </div>
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -33,6 +33,7 @@ import {
 import { PassageOverlayPlayer } from '../audio/clickOverlayPlayer';
 import { ConservatoryAudioRig, MetronomeSpacing } from '../audio/droneMetronome';
 import { LiveMicFrame, LiveMicMonitor } from '../audio/liveMicMonitor';
+import { abortRecorder, createCrossBrowserRecorder } from '../audio/mediaRecorder';
 import { analyzeAudioBuffer } from '../audio/analyzer';
 import { formatTime, NOTE_NAMES } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
@@ -121,11 +122,42 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
   const [playingSlot, setPlayingSlot] = useState<'before' | 'after' | null>(null);
 
   const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const recStreamRef = useRef<MediaStream | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
   const recTimerRef = useRef<number | null>(null);
   const abAudioRef = useRef<HTMLAudioElement | null>(null);
+  const abCtxRef = useRef<AudioContext | null>(null);
+  const abSrcRef = useRef<AudioBufferSourceNode | null>(null);
+  const afterAudioUrlRef = useRef<string | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  // Memoize ScoreSheet array props so React.memo prevents re-renders during tuner/metronome ticks
+  const singleMissionList = useMemo(() => [mission], [mission]);
+  const completedIdsList = useMemo(
+    () => (isCompleted ? [mission.id] : []),
+    [isCompleted, mission.id]
+  );
+
+  const stopAB = () => {
+    if (abSrcRef.current) {
+      try {
+        abSrcRef.current.onended = null;
+        abSrcRef.current.stop();
+        abSrcRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      abSrcRef.current = null;
+    }
+    if (abAudioRef.current) {
+      abAudioRef.current.pause();
+      abAudioRef.current = null;
+    }
+    setPlayingSlot(null);
+  };
 
   useEffect(() => {
+    isMountedRef.current = true;
     const overlay = new PassageOverlayPlayer();
     const rig = new ConservatoryAudioRig();
     const mic = new LiveMicMonitor();
@@ -137,11 +169,36 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
     overlay.setBuffer(audioBuffer);
 
     return () => {
+      isMountedRef.current = false;
       overlay.dispose();
       rig.dispose();
       mic.stop();
-      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      if (recTimerRef.current) {
+        clearInterval(recTimerRef.current);
+        recTimerRef.current = null;
+      }
+      abortRecorder(mediaRecRef.current, recStreamRef.current);
+      mediaRecRef.current = null;
+      recStreamRef.current = null;
+      if (abSrcRef.current) {
+        try {
+          abSrcRef.current.onended = null;
+          abSrcRef.current.stop();
+        } catch {
+          // ignore
+        }
+        abSrcRef.current = null;
+      }
+      if (abCtxRef.current && abCtxRef.current.state !== 'closed') {
+        abCtxRef.current.close().catch(() => {});
+        abCtxRef.current = null;
+      }
       abAudioRef.current?.pause();
+      abAudioRef.current = null;
+      if (afterAudioUrlRef.current) {
+        URL.revokeObjectURL(afterAudioUrlRef.current);
+        afterAudioUrlRef.current = null;
+      }
     };
   }, [audioBuffer]);
 
@@ -178,6 +235,7 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       overlayRef.current.stop();
       setIsLoopPlaying(false);
     } else {
+      stopAB();
       // Align steady click overlay to the first musical onset inside [mission.start, mission.end]
       const firstOnset = onsets.find((o) => o.time >= mission.start && o.time <= mission.start + 0.8);
       const onsetOffset = firstOnset ? Math.max(0, firstOnset.time - mission.start) : 0;
@@ -249,18 +307,20 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
   };
 
   const gradeNewBlob = async (blob: Blob) => {
+    if (!isMountedRef.current) return;
     setIsGrading(true);
     setMicError(null);
+    const ctx = new AudioContext();
     try {
-      const ctx = new AudioContext();
       const buf = await ctx.decodeAudioData((await blob.arrayBuffer()).slice(0));
-      await ctx.close();
+      if (!isMountedRef.current) return;
 
       const res = await analyzeAudioBuffer(buf, {
         mode,
         referenceA4,
         temperament,
       });
+      if (!isMountedRef.current) return;
 
       const dimScore =
         mission.category === 'tempo'
@@ -276,7 +336,12 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       const delta = afterScore - beforeScore;
       const passed = afterScore >= 78 || delta >= 4;
 
-      if (verification?.afterAudioUrl) URL.revokeObjectURL(verification.afterAudioUrl);
+      const prevUrl = afterAudioUrlRef.current;
+      const nextUrl = URL.createObjectURL(blob);
+      afterAudioUrlRef.current = nextUrl;
+      if (prevUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(prevUrl), 1000);
+      }
 
       const extraNote =
         mission.category === 'intonation' && res.metrics.avgAbsCents !== null
@@ -297,18 +362,24 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
         summary: passed
           ? `這段明顯改好了！${extraNote}`
           : `有進步空間，可以對照下方圖表與錄音再微調一次 ${extraNote}`,
-        afterAudioUrl: URL.createObjectURL(blob),
+        afterAudioUrl: nextUrl,
       });
 
       if (passed) onMarkCompleted(mission.id);
     } catch {
-      setMicError('分析錄音失敗，請再錄一次。');
+      if (isMountedRef.current) {
+        setMicError('分析錄音失敗，請再錄一次。');
+      }
     } finally {
-      setIsGrading(false);
+      ctx.close().catch(() => {});
+      if (isMountedRef.current) {
+        setIsGrading(false);
+      }
     }
   };
 
   const startVerifyRecord = async () => {
+    stopAB();
     if (isLoopPlaying) {
       overlayRef.current?.stop();
       setIsLoopPlaying(false);
@@ -326,14 +397,25 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      const mr = new MediaRecorder(stream);
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      recStreamRef.current = stream;
+      const { recorder: mr, mimeType } = createCrossBrowserRecorder(stream);
       recChunksRef.current = [];
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) recChunksRef.current.push(e.data);
       };
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (recStreamRef.current === stream) recStreamRef.current = null;
+        if (mediaRecRef.current === mr) mediaRecRef.current = null;
+        if (!isMountedRef.current) return;
+        const blob = new Blob(
+          recChunksRef.current,
+          mimeType ? { type: mimeType } : undefined
+        );
         if (blob.size < 1200) {
           setMicError('錄音時間太短，請拉完這段後再停止。');
           return;
@@ -345,8 +427,15 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       setIsRecording(true);
       setRecSec(0);
       recTimerRef.current = window.setInterval(() => setRecSec((s) => s + 1), 1000);
-    } catch {
-      setMicError('無法開啟麥克風，請允許瀏覽器權限。');
+    } catch (err) {
+      abortRecorder(mediaRecRef.current, recStreamRef.current);
+      mediaRecRef.current = null;
+      recStreamRef.current = null;
+      setMicError(
+        err instanceof Error && err.message.includes('瀏覽器')
+          ? err.message
+          : '無法開啟麥克風，請允許瀏覽器權限。'
+      );
     }
   };
 
@@ -359,28 +448,81 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
     setIsRecording(false);
   };
 
-  const playAB = (slot: 'before' | 'after') => {
-    if (playingSlot === slot && abAudioRef.current && !abAudioRef.current.paused) {
-      abAudioRef.current.pause();
-      setPlayingSlot(null);
+  // Sample-accurate Web Audio A/B playback (fixes iPad/Safari currentTime seek bug before loadedmetadata!)
+  const playAB = async (slot: 'before' | 'after') => {
+    if (playingSlot === slot) {
+      stopAB();
       return;
     }
-    abAudioRef.current?.pause();
+    stopAB();
+    if (isLoopPlaying) {
+      overlayRef.current?.stop();
+      setIsLoopPlaying(false);
+    }
+
+    const buf = slot === 'before' ? audioBuffer : afterAudioBuffer;
+    if (buf) {
+      try {
+        if (!abCtxRef.current || abCtxRef.current.state === 'closed') {
+          abCtxRef.current = new AudioContext();
+        }
+        if (abCtxRef.current.state === 'suspended') {
+          await abCtxRef.current.resume();
+        }
+        const src = abCtxRef.current.createBufferSource();
+        src.buffer = buf;
+        src.connect(abCtxRef.current.destination);
+        src.onended = () => {
+          if (abSrcRef.current === src) {
+            abSrcRef.current = null;
+            if (isMountedRef.current) setPlayingSlot(null);
+          }
+        };
+        if (slot === 'before') {
+          const offset = Math.max(0, Math.min(mission.start, Math.max(0, buf.duration - 0.1)));
+          const dur = Math.max(0.2, Math.min(mission.end, buf.duration) - offset);
+          src.start(0, offset, dur);
+        } else {
+          src.start(0);
+        }
+        abSrcRef.current = src;
+        setPlayingSlot(slot);
+        return;
+      } catch {
+        // Fall through to HTMLAudio fallback
+      }
+    }
+
     const url = slot === 'before' ? originalAudioUrl : verification?.afterAudioUrl;
     if (!url) return;
     const audio = new Audio(url);
-    if (slot === 'before') {
-      audio.currentTime = mission.start;
-      audio.ontimeupdate = () => {
-        if (audio.currentTime >= mission.end) {
-          audio.pause();
-          setPlayingSlot(null);
-        }
-      };
-    }
-    audio.onended = () => setPlayingSlot(null);
-    audio.play();
     abAudioRef.current = audio;
+    const startPlayback = () => {
+      if (slot === 'before') {
+        try {
+          audio.currentTime = mission.start;
+        } catch {
+          // ignore
+        }
+        audio.ontimeupdate = () => {
+          if (audio.currentTime >= mission.end) {
+            audio.pause();
+            if (isMountedRef.current) setPlayingSlot(null);
+          }
+        };
+      }
+      audio.onended = () => {
+        if (isMountedRef.current) setPlayingSlot(null);
+      };
+      audio.play().catch(() => {
+        if (isMountedRef.current) setPlayingSlot(null);
+      });
+    };
+    if (slot === 'before' && audio.readyState < 1) {
+      audio.onloadedmetadata = startPlayback;
+    } else {
+      startPlayback();
+    }
     setPlayingSlot(slot);
   };
 
@@ -404,6 +546,14 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           onClick={() => {
+            stopAB();
+            if (recTimerRef.current) {
+              clearInterval(recTimerRef.current);
+              recTimerRef.current = null;
+            }
+            abortRecorder(mediaRecRef.current, recStreamRef.current);
+            mediaRecRef.current = null;
+            recStreamRef.current = null;
             overlayRef.current?.stop();
             rigRef.current?.dispose();
             micRef.current?.stop();
@@ -471,8 +621,8 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
             selectedPartIndex={selectedPartIndex}
             onSelectPart={onSelectPart}
             measureAlignments={measureAlignments}
-            missions={[mission]}
-            completedMissionIds={isCompleted ? [mission.id] : []}
+            missions={singleMissionList}
+            completedMissionIds={completedIdsList}
             currentTime={loopCurrentTime}
             isPlaying={isLoopPlaying}
             fromMeasure={mission.startMeasure}

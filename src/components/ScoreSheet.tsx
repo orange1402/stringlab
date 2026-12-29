@@ -55,7 +55,7 @@ const MISSION_BOX_COLORS: Record<IssueCategory, { fill: string; border: string; 
   },
 };
 
-export const ScoreSheet: React.FC<ScoreSheetProps> = ({
+export const ScoreSheet: React.FC<ScoreSheetProps> = React.memo(({
   scoreXml,
   totalMeasures = 0,
   partNames = [],
@@ -495,4 +495,4 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
       </div>
     </div>
   );
-};
+});

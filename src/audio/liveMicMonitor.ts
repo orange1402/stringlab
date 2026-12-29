@@ -30,6 +30,8 @@ export class LiveMicMonitor {
   private recentDb: number[] = [];
   private prevDb = -60;
   private lastOnsetMs = 0;
+  private lastEmitMs = 0;
+  private readonly emitIntervalMs = 70; // ~14fps UI refresh to avoid 60fps React re-render storm
 
   private onFrame?: (frame: LiveMicFrame) => void;
   private getBeatOffset?: (perfMs: number) => number | null;
@@ -76,10 +78,18 @@ export class LiveMicMonitor {
     this.detector = PitchDetector.forFloat32Array(this.analyser.fftSize);
     this.recentDb = [];
     this.prevDb = -60;
+    this.lastEmitMs = 0;
     this.running = true;
 
     const tick = () => {
       if (!this.running || !this.analyser || !this.detector || !this.ctx) return;
+
+      const nowMs = performance.now();
+      if (nowMs - this.lastEmitMs < this.emitIntervalMs) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      this.lastEmitMs = nowMs;
 
       this.analyser.getFloatTimeDomainData(this.buffer);
 
@@ -91,16 +101,16 @@ export class LiveMicMonitor {
       const rms = Math.sqrt(sumSq / this.buffer.length);
       const rmsDb = Math.max(-60, Math.min(0, 20 * Math.log10(rms + 1e-6)));
 
-      // Bow steadiness over rolling ~1s of sustained sound
+      // Bow steadiness over rolling ~1s of sustained sound (~14 samples/sec)
       if (rmsDb > -42) {
         this.recentDb.push(rmsDb);
-        if (this.recentDb.length > 45) this.recentDb.shift();
+        if (this.recentDb.length > 16) this.recentDb.shift();
       } else if (this.recentDb.length > 0) {
         this.recentDb.shift();
       }
 
       let bowSteadiness = 0;
-      if (this.recentDb.length >= 8) {
+      if (this.recentDb.length >= 4) {
         const avg = this.recentDb.reduce((a, b) => a + b, 0) / this.recentDb.length;
         const variance =
           this.recentDb.reduce((acc, v) => acc + (v - avg) * (v - avg), 0) / this.recentDb.length;
@@ -109,7 +119,6 @@ export class LiveMicMonitor {
       }
 
       // Live onset detection for micro-timing
-      const nowMs = performance.now();
       let onsetOffsetMs: number | null = null;
       if (rmsDb > -36 && rmsDb - this.prevDb > 5.0 && nowMs - this.lastOnsetMs > 120) {
         this.lastOnsetMs = nowMs;

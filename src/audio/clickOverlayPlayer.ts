@@ -20,7 +20,9 @@ export class PassageOverlayPlayer {
   private clickTimer: number | null = null;
   private uiTimer: number | null = null;
   private nextClickCtxTime = 0;
-  private clickBeatIdx = 0;
+  private loopIter = 0;
+  private beatInLoop = 0;
+  private onsetLead = 0;
   private onTimeUpdate?: (time: number) => void;
 
   public setBuffer(buf: AudioBuffer | null) {
@@ -101,30 +103,43 @@ export class PassageOverlayPlayer {
     this.startOffset = this.loopStart;
     this.isPlaying = true;
 
-    // Align first steady click right on the passage's first musical onset
-    const onsetLead = Math.max(0, Math.min(0.6, params.firstOnsetOffsetSec ?? 0));
-    this.nextClickCtxTime = startAt + onsetLead;
-    this.clickBeatIdx = 0;
+    // Align first steady click right on the passage's first musical onset and re-lock on every loop wrap
+    const span = Math.max(0.4, this.loopEnd - this.loopStart);
+    this.onsetLead = Math.max(0, Math.min(0.6, params.firstOnsetOffsetSec ?? 0));
+    this.loopIter = 0;
+    this.beatInLoop = 0;
+    this.nextClickCtxTime = startAt + this.onsetLead;
 
-    // Lookahead scheduler for jitter-free steady click overlay
+    // Lookahead scheduler for jitter-free, phase-locked steady click overlay across every loop cycle
     this.clickTimer = window.setInterval(() => {
       if (!this.ctx || !this.isPlaying) return;
       const period = 60 / this.steadyBpm;
       const horizon = this.ctx.currentTime + 0.14;
-      while (this.nextClickCtxTime < horizon) {
-        this.scheduleClick(this.nextClickCtxTime, this.clickBeatIdx % 2 === 0);
-        this.nextClickCtxTime += period;
-        this.clickBeatIdx++;
+      let guard = 0;
+      while (this.nextClickCtxTime < horizon && guard < 16) {
+        guard++;
+        this.scheduleClick(this.nextClickCtxTime, this.beatInLoop % 2 === 0);
+
+        const nextBeat = this.beatInLoop + 1;
+        const nextRel = this.onsetLead + nextBeat * period;
+        if (nextRel >= span - 0.03) {
+          this.loopIter++;
+          this.beatInLoop = 0;
+          this.nextClickCtxTime = this.startCtxTime + this.loopIter * span + this.onsetLead;
+        } else {
+          this.beatInLoop = nextBeat;
+          this.nextClickCtxTime = this.startCtxTime + this.loopIter * span + nextRel;
+        }
       }
     }, 35);
 
+    // 100ms (~10fps) UI cursor/progress refresh to keep React lightweight
     this.uiTimer = window.setInterval(() => {
       if (!this.ctx || !this.isPlaying) return;
       const elapsed = Math.max(0, this.ctx.currentTime - this.startCtxTime);
-      const span = Math.max(0.4, this.loopEnd - this.loopStart);
       const pos = this.loopStart + (elapsed % span);
       this.onTimeUpdate?.(pos);
-    }, 45);
+    }, 100);
   }
 
   public stop() {

@@ -657,13 +657,13 @@ function buildPracticeMissions(params: {
       severity: 'low',
       title: '整體已經很棒！試著把表情拉得更生動',
       reason: '基本節奏與音準都很穩，可以進一步雕琢換弓順暢度與強弱對比。',
-      practiceTip: '用 85% 速度慢練這段，專心聽聲音有沒有拉出漂亮的強弱起伏。',
+      practiceTip: '搭配大拍節拍器重拉這段，專心把強弱起伏與句尾收音做得更立體。',
       drillSteps: [
-        '用 85% 速度循環播放，注意每個樂句結尾收音要乾淨',
-        '把小聲的地方再輕一點、高潮處更有張力，再錄一次驗收',
+        '重聽這段並對照樂譜，確認每個樂句最高點與句尾收音是否乾淨',
+        '刻意把弱音再收輕一格、漸強更有張力，再錄一次用波形對比驗收',
       ],
       drillSettings: {
-        recommendedRate: 0.85,
+        recommendedRate: 1.0,
         targetBpm: Math.round(medianBpm),
         droneKey: estimatedRoot,
         focusMetric: 'dynamics',
@@ -711,7 +711,9 @@ export async function analyzeAudioBuffer(
 
   for (let f = 0; f < numFrames; f++) {
     const offset = f * hopSize;
-    frameBuf.set(mono.subarray(offset, offset + frameSize));
+    const avail = Math.min(frameSize, Math.max(0, mono.length - offset));
+    if (avail < frameSize) frameBuf.fill(0);
+    if (avail > 0) frameBuf.set(mono.subarray(offset, offset + avail));
 
     const features = Meyda.extract(
       ['rms', 'amplitudeSpectrum', 'spectralFlatness', 'chroma'],
@@ -748,7 +750,10 @@ export async function analyzeAudioBuffer(
         if (val > spec[k - 1] && val > spec[k + 1]) peakEnergy += val;
       }
       harmonicPromArr[f] = energySum > 1e-5 ? clamp((peakEnergy / energySum) * 145, 0, 100) : 0;
-      prevSpec = new Float32Array(spec);
+      if (!prevSpec || prevSpec.length !== spec.length) {
+        prevSpec = new Float32Array(spec.length);
+      }
+      prevSpec.set(spec);
     }
 
     flatnessArr[f] = features?.spectralFlatness ?? 0.5;

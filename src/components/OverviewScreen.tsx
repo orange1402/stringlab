@@ -60,6 +60,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 }) => {
   const waveContainerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
+  const wsReadyRef = useRef<boolean>(false);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -79,6 +80,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
+    wsReadyRef.current = false;
 
     if (hasScore) {
       const audio = new Audio(audioUrl);
@@ -137,6 +139,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 
     let lastUiUpdate = 0;
     ws.on('ready', () => {
+      wsReadyRef.current = true;
       missionsRef.current.forEach((m, idx) => {
         regions.addRegion({
           id: m.id,
@@ -164,10 +167,11 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
       e.stopPropagation();
       setSelectedMissionId(region.id);
       ws.setTime(region.start);
-      ws.play();
+      ws.play().catch(() => setIsPlaying(false));
     });
 
     return () => {
+      wsReadyRef.current = false;
       ws.destroy();
       wsRef.current = null;
     };
@@ -175,10 +179,13 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 
   const togglePlay = () => {
     if (parsedScore && audioElRef.current) {
-      if (audioElRef.current.paused) audioElRef.current.play();
-      else audioElRef.current.pause();
-    } else {
-      wsRef.current?.playPause();
+      if (audioElRef.current.paused) {
+        audioElRef.current.play().catch(() => setIsPlaying(false));
+      } else {
+        audioElRef.current.pause();
+      }
+    } else if (wsRef.current && wsReadyRef.current) {
+      wsRef.current.playPause().catch(() => setIsPlaying(false));
     }
   };
 
@@ -186,11 +193,19 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     const target = Math.max(0, Math.min(analysis.metrics.duration, sec));
     setCurrentTime(target);
     if (parsedScore && audioElRef.current) {
-      audioElRef.current.currentTime = target;
-      if (autoPlay) audioElRef.current.play();
-    } else if (wsRef.current) {
+      try {
+        audioElRef.current.currentTime = target;
+      } catch {
+        // ignore if metadata not yet loaded
+      }
+      if (autoPlay) {
+        audioElRef.current.play().catch(() => setIsPlaying(false));
+      }
+    } else if (wsRef.current && wsReadyRef.current) {
       wsRef.current.setTime(target);
-      if (autoPlay) wsRef.current.play();
+      if (autoPlay) {
+        wsRef.current.play().catch(() => setIsPlaying(false));
+      }
     }
   };
 

@@ -28,6 +28,7 @@ import {
 } from './types/analysis';
 import { analyzeAudioBuffer } from './audio/analyzer';
 import { ConservatoryAudioRig } from './audio/droneMetronome';
+import { abortRecorder, createCrossBrowserRecorder } from './audio/mediaRecorder';
 import { parseMusicXml, readMusicXmlFile } from './score/musicXmlParser';
 import { recalibrateAlignmentsAtMeasure } from './score/dtwAlignment';
 import { formatTime } from './audio/intonation';
@@ -75,6 +76,7 @@ export function App() {
   const [isRecordingMain, setIsRecordingMain] = useState(false);
   const [mainRecSec, setMainRecSec] = useState(0);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const mainRecStreamRef = useRef<MediaStream | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
   const recTimerRef = useRef<number | null>(null);
 
@@ -115,6 +117,9 @@ export function App() {
     return () => {
       rig.dispose();
       if (recTimerRef.current) clearInterval(recTimerRef.current);
+      abortRecorder(mediaRecRef.current, mainRecStreamRef.current);
+      mediaRecRef.current = null;
+      mainRecStreamRef.current = null;
       if (activeUrlRef.current) {
         URL.revokeObjectURL(activeUrlRef.current);
         activeUrlRef.current = null;
@@ -292,14 +297,20 @@ export function App() {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      const mr = new MediaRecorder(stream);
+      mainRecStreamRef.current = stream;
+      const { recorder: mr, mimeType } = createCrossBrowserRecorder(stream);
       recChunksRef.current = [];
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) recChunksRef.current.push(e.data);
       };
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (mainRecStreamRef.current === stream) mainRecStreamRef.current = null;
+        if (mediaRecRef.current === mr) mediaRecRef.current = null;
+        const blob = new Blob(
+          recChunksRef.current,
+          mimeType ? { type: mimeType } : undefined
+        );
         if (blob.size < 1200) {
           setErrorMsg('錄音時間太短，請拉完後再按停止。');
           return;
@@ -316,8 +327,15 @@ export function App() {
       setIsRecordingMain(true);
       setMainRecSec(0);
       recTimerRef.current = window.setInterval(() => setMainRecSec((s) => s + 1), 1000);
-    } catch {
-      setErrorMsg('無法開啟麥克風，請允許瀏覽器使用麥克風權限。');
+    } catch (err) {
+      abortRecorder(mediaRecRef.current, mainRecStreamRef.current);
+      mediaRecRef.current = null;
+      mainRecStreamRef.current = null;
+      setErrorMsg(
+        err instanceof Error && err.message.includes('瀏覽器')
+          ? err.message
+          : '無法開啟麥克風，請允許瀏覽器使用麥克風權限。'
+      );
     }
   };
 
@@ -503,6 +521,16 @@ export function App() {
 
   const handleReturnHome = () => {
     loadSeqRef.current++;
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (isRecordingMain) {
+      abortRecorder(mediaRecRef.current, mainRecStreamRef.current);
+      mediaRecRef.current = null;
+      mainRecStreamRef.current = null;
+      setIsRecordingMain(false);
+    }
     setActiveTake(null);
     setActiveAudioBuffer(null);
     setMeasureAlignments([]);
@@ -1014,6 +1042,7 @@ export function App() {
           </div>
         ) : activeMission ? (
           <PassagePracticeScreen
+            key={activeMission.id}
             mode={mode}
             mission={activeMission}
             audioBuffer={activeAudioBuffer}
