@@ -38,6 +38,7 @@ import { analyzeAudioBuffer } from '../audio/analyzer';
 import { formatTime, NOTE_NAMES } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
 import { BeforeAfterComparePanel } from './BeforeAfterComparePanel';
+import { clearTransport, publishTransport } from './StickyTransportBar';
 
 interface PassagePracticeScreenProps {
   mode: AnalysisMode;
@@ -530,6 +531,91 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
     mission.startMeasure !== null && mission.endMeasure !== null
       ? `第 ${mission.startMeasure}–${mission.endMeasure} 小節`
       : `${formatTime(mission.start)}–${formatTime(mission.end)}`;
+
+  const currentPassageMeasure =
+    measureAlignments.find((a) => loopCurrentTime >= a.startTime && loopCurrentTime <= a.endTime)
+      ?.measureNumber ?? mission.startMeasure;
+
+  // Keep always-visible top sticky Play/Pause bar synchronized with passage loop playback
+  const passageTransportRef = useRef({
+    toggleSticky: () => toggleReplayLoop(),
+    restartSticky: () => {
+      const wasPlaying = isLoopPlaying;
+      stopAB();
+      overlayRef.current?.stop();
+      setIsLoopPlaying(false);
+      setLoopCurrentTime(mission.start);
+      if (wasPlaying) {
+        window.setTimeout(() => {
+          if (isMountedRef.current) {
+            const firstOnset = onsets.find((o) => o.time >= mission.start && o.time <= mission.start + 0.8);
+            const onsetOffset = firstOnset ? Math.max(0, firstOnset.time - mission.start) : 0;
+            overlayRef.current?.play({
+              start: mission.start,
+              end: mission.end,
+              bpm: metroBpm,
+              overlayClick,
+              firstOnsetOffsetSec: onsetOffset,
+            });
+            setIsLoopPlaying(true);
+          }
+        }, 20);
+      }
+    },
+  });
+  passageTransportRef.current = {
+    toggleSticky: () => toggleReplayLoop(),
+    restartSticky: () => {
+      const wasPlaying = isLoopPlaying;
+      stopAB();
+      overlayRef.current?.stop();
+      setIsLoopPlaying(false);
+      setLoopCurrentTime(mission.start);
+      if (wasPlaying) {
+        window.setTimeout(() => {
+          if (isMountedRef.current) {
+            const firstOnset = onsets.find((o) => o.time >= mission.start && o.time <= mission.start + 0.8);
+            const onsetOffset = firstOnset ? Math.max(0, firstOnset.time - mission.start) : 0;
+            overlayRef.current?.play({
+              start: mission.start,
+              end: mission.end,
+              bpm: metroBpm,
+              overlayClick,
+              firstOnsetOffsetSec: onsetOffset,
+            });
+            setIsLoopPlaying(true);
+          }
+        }, 20);
+      }
+    },
+  };
+
+  useEffect(() => {
+    publishTransport({
+      visible: true,
+      label: `段落循環 · ${rangeLabel}${overlayClick ? '（疊拍中）' : ''}`,
+      isPlaying: isLoopPlaying,
+      currentTime: loopCurrentTime,
+      startTime: mission.start,
+      endTime: mission.end,
+      currentMeasure: currentPassageMeasure,
+      canSeek: false,
+      onTogglePlay: () => passageTransportRef.current.toggleSticky(),
+      onRestart: () => passageTransportRef.current.restartSticky(),
+    });
+  }, [
+    rangeLabel,
+    overlayClick,
+    isLoopPlaying,
+    loopCurrentTime,
+    mission.start,
+    mission.end,
+    currentPassageMeasure,
+  ]);
+
+  useEffect(() => {
+    return () => clearTransport();
+  }, []);
 
   const loopPct =
     mission.end > mission.start
