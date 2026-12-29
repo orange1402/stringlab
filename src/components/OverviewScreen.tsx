@@ -70,39 +70,49 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   const [calibrateMode, setCalibrateMode] = useState(false);
   const [calibrateToast, setCalibrateToast] = useState<string | null>(null);
 
+  const missionsRef = useRef(analysis.missions);
+  missionsRef.current = analysis.missions;
+
+  const hasScore = Boolean(parsedScore);
+
+  // Decoupled player lifecycle: ONLY recreates when audioUrl or hasScore changes (NEVER on calibration or mission completion!)
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
 
-    if (parsedScore) {
+    if (hasScore) {
       const audio = new Audio(audioUrl);
       audioElRef.current = audio;
-      let rafId = 0;
+      let timerId: number | null = null;
 
-      const sync = () => {
-        if (!audio.paused) {
-          setCurrentTime(audio.currentTime);
-          rafId = requestAnimationFrame(sync);
-        }
-      };
-
+      // Clean 120ms (~8fps) throttle instead of 60fps React re-render storm
       audio.onplay = () => {
         setIsPlaying(true);
-        rafId = requestAnimationFrame(sync);
+        if (timerId !== null) clearInterval(timerId);
+        timerId = window.setInterval(() => {
+          setCurrentTime(audio.currentTime);
+        }, 120);
       };
       audio.onpause = () => {
         setIsPlaying(false);
-        cancelAnimationFrame(rafId);
+        if (timerId !== null) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+        setCurrentTime(audio.currentTime);
       };
       audio.onended = () => {
         setIsPlaying(false);
-        cancelAnimationFrame(rafId);
+        if (timerId !== null) {
+          clearInterval(timerId);
+          timerId = null;
+        }
       };
-      audio.ontimeupdate = () => setCurrentTime(audio.currentTime);
 
       return () => {
-        cancelAnimationFrame(rafId);
+        if (timerId !== null) clearInterval(timerId);
         audio.pause();
+        audio.src = '';
         audioElRef.current = null;
       };
     }
@@ -125,8 +135,9 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     });
     wsRef.current = ws;
 
+    let lastUiUpdate = 0;
     ws.on('ready', () => {
-      analysis.missions.forEach((m, idx) => {
+      missionsRef.current.forEach((m, idx) => {
         regions.addRegion({
           id: m.id,
           start: m.start,
@@ -141,7 +152,13 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     ws.on('play', () => setIsPlaying(true));
     ws.on('pause', () => setIsPlaying(false));
     ws.on('finish', () => setIsPlaying(false));
-    ws.on('timeupdate', (t) => setCurrentTime(t));
+    ws.on('timeupdate', (t) => {
+      const now = performance.now();
+      if (now - lastUiUpdate >= 120) {
+        lastUiUpdate = now;
+        setCurrentTime(t);
+      }
+    });
 
     regions.on('region-clicked', (region, e) => {
       e.stopPropagation();
@@ -154,7 +171,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
       ws.destroy();
       wsRef.current = null;
     };
-  }, [audioUrl, parsedScore, analysis.missions]);
+  }, [audioUrl, hasScore]);
 
   const togglePlay = () => {
     if (parsedScore && audioElRef.current) {
@@ -330,6 +347,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
             {parsedScore ? (
               <ScoreSheet
                 scoreXml={parsedScore.rawXml}
+                totalMeasures={parsedScore.totalMeasures}
                 partNames={parsedScore.partNames}
                 selectedPartIndex={selectedPartIndex}
                 onSelectPart={onSelectPart}

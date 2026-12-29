@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
-import { Loader2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
 import { IssueCategory, MeasureAlignment, PracticeMission } from '../types/analysis';
 import { filterMusicXmlPart } from '../score/xmlTransform';
 
@@ -14,6 +14,7 @@ interface MeasureBox {
 
 interface ScoreSheetProps {
   scoreXml: string;
+  totalMeasures?: number;
   partNames?: string[];
   selectedPartIndex?: number | 'all';
   onSelectPart?: (idx: number | 'all') => void;
@@ -28,6 +29,8 @@ interface ScoreSheetProps {
   defaultZoom?: number;
   onMeasureClick?: (measureNumber: number, timeSec: number) => void;
 }
+
+const MEASURES_PER_PAGE = 32;
 
 const MISSION_BOX_COLORS: Record<IssueCategory, { fill: string; border: string; badge: string }> = {
   tempo: {
@@ -54,6 +57,7 @@ const MISSION_BOX_COLORS: Record<IssueCategory, { fill: string; border: string; 
 
 export const ScoreSheet: React.FC<ScoreSheetProps> = ({
   scoreXml,
+  totalMeasures = 0,
   partNames = [],
   selectedPartIndex = 0,
   onSelectPart,
@@ -71,20 +75,36 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
+  const lastWidthRef = useRef<number>(0);
 
   const [measureBoxes, setMeasureBoxes] = useState<MeasureBox[]>([]);
   const [isRendering, setIsRendering] = useState(true);
   const [renderError, setRenderError] = useState<string | null>(null);
 
-  // Larger, clearer zoom for single-part sheet music; comfortable zoom for full 4-staff score
-  const initialZoom = defaultZoom ?? (selectedPartIndex === 'all' ? 0.78 : 1.04);
-  const [zoom, setZoom] = useState<number>(initialZoom);
+  // User zoom offset (single-pass zoom calculation — never double-renders on part switch!)
+  const [zoomOffset, setZoomOffset] = useState<number>(0);
+  const effectiveZoom = Math.max(
+    0.58,
+    Math.min(1.5, Number(((defaultZoom ?? (selectedPartIndex === 'all' ? 0.78 : 1.04)) + zoomOffset).toFixed(2)))
+  );
 
+  // Pagination for long full scores (> 36 measures) to prevent SVG OOM crashes on tablets/mobile
+  const isPaginated = !fromMeasure && !toMeasure && totalMeasures > MEASURES_PER_PAGE + 4;
+  const totalPages = isPaginated ? Math.ceil(totalMeasures / MEASURES_PER_PAGE) : 1;
+  const [pageIndex, setPageIndex] = useState(0);
+
+  // Reset to page 0 when a brand-new score XML loads
   useEffect(() => {
-    setZoom(defaultZoom ?? (selectedPartIndex === 'all' ? 0.78 : 1.04));
-  }, [selectedPartIndex, defaultZoom]);
+    setPageIndex(0);
+  }, [scoreXml]);
 
-  // Filter XML to the selected part (e.g., Violin I solo part or full quartet score)
+  const drawStart = fromMeasure ?? (isPaginated ? pageIndex * MEASURES_PER_PAGE + 1 : 1);
+  const drawEnd =
+    toMeasure ??
+    (isPaginated
+      ? Math.min(totalMeasures, (pageIndex + 1) * MEASURES_PER_PAGE)
+      : Number.MAX_SAFE_INTEGER);
+
   const displayXml = useMemo(() => {
     if (partNames.length <= 1) return scoreXml;
     return filterMusicXmlPart(scoreXml, selectedPartIndex);
@@ -150,21 +170,21 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
     setRenderError(null);
     setMeasureBoxes([]);
     container.innerHTML = '';
+    lastWidthRef.current = container.clientWidth;
 
     const osmd = new OpenSheetMusicDisplay(container, {
       autoResize: false,
       backend: 'svg',
-      drawTitle: !fromMeasure,
+      drawTitle: !fromMeasure && pageIndex === 0,
       drawSubtitle: false,
-      drawComposer: !fromMeasure,
+      drawComposer: !fromMeasure && pageIndex === 0,
       drawPartNames: selectedPartIndex === 'all',
       drawMeasureNumbers: true,
       measureNumberInterval: 1,
-      drawFromMeasureNumber: fromMeasure ?? 1,
-      drawUpToMeasureNumber: toMeasure ?? Number.MAX_SAFE_INTEGER,
+      drawFromMeasureNumber: drawStart,
+      drawUpToMeasureNumber: drawEnd,
     });
 
-    // Henle-like spacious engraving rules for conservatory readability
     osmd.EngravingRules.CompactMode = false;
     osmd.EngravingRules.PageLeftMargin = 2.0;
     osmd.EngravingRules.PageRightMargin = 2.0;
@@ -184,7 +204,7 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
       .load(displayXml)
       .then(() => {
         if (cancelled) return;
-        osmd.zoom = zoom;
+        osmd.zoom = effectiveZoom;
         osmd.render();
         computeMeasureBoxes(osmd);
         setIsRendering(false);
@@ -196,20 +216,23 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
         setIsRendering(false);
       });
 
-    const handleResize = () => {
-      if (cancelled || !osmdRef.current) return;
-      try {
-        osmdRef.current.render();
-        computeMeasureBoxes(osmdRef.current);
-      } catch {
-        // ignore resize before ready
-      }
-    };
-
+    // Width-ONLY resize guard (ignores mobile address bar height changes during scrolling!)
     let resizeTimer: number | null = null;
     const onWinResize = () => {
+      if (cancelled || !hostRef.current || !osmdRef.current) return;
+      const newW = hostRef.current.clientWidth;
+      if (Math.abs(newW - lastWidthRef.current) < 48) return;
+      lastWidthRef.current = newW;
       if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(handleResize, 220);
+      resizeTimer = window.setTimeout(() => {
+        if (cancelled || !osmdRef.current) return;
+        try {
+          osmdRef.current.render();
+          computeMeasureBoxes(osmdRef.current);
+        } catch {
+          // ignore
+        }
+      }, 320);
     };
     window.addEventListener('resize', onWinResize);
 
@@ -218,19 +241,39 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
       window.removeEventListener('resize', onWinResize);
       if (resizeTimer) clearTimeout(resizeTimer);
       osmdRef.current = null;
+      if (container) container.innerHTML = '';
     };
-  }, [displayXml, fromMeasure, toMeasure, zoom, selectedPartIndex]);
+  }, [displayXml, drawStart, drawEnd, effectiveZoom, selectedPartIndex, fromMeasure, pageIndex]);
 
   const activeAlign =
-    measureAlignments.find((a) => currentTime >= a.startTime && currentTime <= a.endTime) ??
-    (currentTime > 0 && measureAlignments.length > 0
-      ? measureAlignments.reduce((best, a) =>
-          Math.abs((a.startTime + a.endTime) / 2 - currentTime) <
-          Math.abs((best.startTime + best.endTime) / 2 - currentTime)
-            ? a
-            : best
-        )
-      : null);
+    measureAlignments.find((a) => currentTime >= a.startTime && currentTime <= a.endTime) ?? null;
+
+  // Auto-flip score page smoothly when playback enters a different page
+  useEffect(() => {
+    if (!isPaginated || !isPlaying || !activeAlign) return;
+    const targetPage = Math.max(
+      0,
+      Math.min(totalPages - 1, Math.floor((activeAlign.measureNumber - 1) / MEASURES_PER_PAGE))
+    );
+    if (targetPage !== pageIndex) {
+      setPageIndex(targetPage);
+    }
+  }, [activeAlign?.measureNumber, isPaginated, isPlaying, pageIndex, totalPages]);
+
+  // Also jump to the page containing the selected mission card when user clicks a mission
+  useEffect(() => {
+    if (!isPaginated || !selectedMissionId) return;
+    const ms = missions.find((m) => m.id === selectedMissionId);
+    if (ms && ms.startMeasure !== null) {
+      const targetPage = Math.max(
+        0,
+        Math.min(totalPages - 1, Math.floor((ms.startMeasure - 1) / MEASURES_PER_PAGE))
+      );
+      if (targetPage !== pageIndex) {
+        setPageIndex(targetPage);
+      }
+    }
+  }, [selectedMissionId]);
 
   const activeProgressInMeasure =
     activeAlign && activeAlign.endTime > activeAlign.startTime
@@ -255,21 +298,21 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
     return null;
   };
 
-  // Auto-scroll active playing measure smoothly inside the music-stand paper viewport
+  // Gentle auto-scroll within the score card only when playhead leaves visible viewport
   useEffect(() => {
     if (!isPlaying || !activeAlign || !scrollWrapRef.current) return;
     const box = measureBoxes.find((b) => b.measureNumber === activeAlign.measureNumber);
     if (!box) return;
     const wrap = scrollWrapRef.current;
-    const margin = 95;
+    const margin = 80;
     if (box.top < wrap.scrollTop + margin || box.top + box.height > wrap.scrollTop + wrap.clientHeight - margin) {
-      wrap.scrollTo({ top: Math.max(0, box.top - 85), behavior: 'smooth' });
+      wrap.scrollTo({ top: Math.max(0, box.top - 75), behavior: 'smooth' });
     }
   }, [activeAlign?.measureNumber, isPlaying, measureBoxes]);
 
   return (
     <div className="space-y-2.5">
-      {/* Clean Sheet Reading Bar: Part Switcher (分譜 / 總譜) + Zoom */}
+      {/* Clean Sheet Toolbar: Part Switcher + Page Flip + Zoom */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0d1320] px-3 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {partNames.length > 1 && onSelectPart && (
@@ -278,7 +321,10 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
               {partNames.map((pname, idx) => (
                 <button
                   key={`${pname}-${idx}`}
-                  onClick={() => onSelectPart(idx)}
+                  onClick={() => {
+                    setZoomOffset(0);
+                    onSelectPart(idx);
+                  }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                     selectedPartIndex === idx
                       ? 'bg-amber-500 text-slate-950 shadow-sm'
@@ -289,7 +335,10 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
                 </button>
               ))}
               <button
-                onClick={() => onSelectPart('all')}
+                onClick={() => {
+                  setZoomOffset(0);
+                  onSelectPart('all');
+                }}
                 className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                   selectedPartIndex === 'all'
                     ? 'bg-amber-500 text-slate-950 shadow-sm'
@@ -302,24 +351,50 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.12).toFixed(2))))}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
-            title="縮小樂譜"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="font-mono-num w-11 text-center text-[11px] text-slate-300">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.12).toFixed(2))))}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
-            title="放大樂譜"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isPaginated && (
+            <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
+              <button
+                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                disabled={pageIndex === 0}
+                className="rounded p-1 text-slate-200 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                title="上一頁樂譜"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="font-mono-num px-1.5 text-[11px] text-amber-200">
+                m.{drawStart}–{drawEnd}（{pageIndex + 1}/{totalPages}）
+              </span>
+              <button
+                onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                disabled={pageIndex >= totalPages - 1}
+                className="rounded p-1 text-slate-200 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                title="下一頁樂譜"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setZoomOffset((o) => Number((o - 0.1).toFixed(2)))}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+              title="縮小樂譜"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="font-mono-num w-10 text-center text-[11px] text-slate-300">
+              {Math.round(effectiveZoom * 100)}%
+            </span>
+            <button
+              onClick={() => setZoomOffset((o) => Number((o + 0.1).toFixed(2)))}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+              title="放大樂譜"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -327,13 +402,13 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
       <div
         ref={scrollWrapRef}
         className={`relative w-full overflow-auto rounded-2xl border border-slate-700/70 bg-[#fcfaf6] shadow-inner ${
-          fromMeasure ? 'max-h-[420px]' : 'max-h-[620px]'
+          fromMeasure ? 'max-h-[420px]' : 'max-h-[600px]'
         }`}
       >
         {isRendering && (
-          <div className="flex items-center justify-center gap-2 py-20 text-sm font-medium text-slate-600">
+          <div className="flex items-center justify-center gap-2 py-16 text-sm font-medium text-slate-600">
             <Loader2 className="h-5 w-5 animate-spin text-amber-600" />
-            <span>正在排版繪製五線譜...</span>
+            <span>正在排版五線譜...</span>
           </div>
         )}
 
@@ -341,10 +416,9 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
           <div className="p-6 text-center text-sm text-rose-600">{renderError}</div>
         )}
 
-        <div className="relative min-w-[560px] px-4 py-4">
+        <div className="relative min-w-[540px] px-4 py-4">
           <div ref={hostRef} className="w-full" />
 
-          {/* Interactive measure overlays & smooth live playhead cursor */}
           {!isRendering && measureBoxes.length > 0 && (
             <div className="pointer-events-none absolute inset-0 px-4 py-4">
               <div className="relative h-full w-full">
@@ -400,7 +474,7 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
                           className="absolute -top-5 left-0 z-10 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-bold text-white shadow"
                         >
                           {isCompleted
-                            ? `✓ 任務 ${matched.index + 1} 已過關`
+                            ? `✓ 段落 ${matched.index + 1} 已改好`
                             : `★ 必練 ${matched.index + 1}`}
                         </span>
                       )}
@@ -408,7 +482,7 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = ({
                       {isActive && (isPlaying || currentTime > 0.05) && (
                         <div
                           style={{ left: `${activeProgressInMeasure * 100}%` }}
-                          className="pointer-events-none absolute top-0 bottom-0 w-[3px] -translate-x-1/2 rounded-full bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.95)] transition-[left] duration-75"
+                          className="pointer-events-none absolute top-0 bottom-0 w-[3px] -translate-x-1/2 rounded-full bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.95)] transition-[left] duration-100"
                         />
                       )}
                     </div>

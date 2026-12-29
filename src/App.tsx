@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
   FileMusic,
+  FolderOpen,
   History,
   Loader2,
   Mic,
+  Play,
   Printer,
   Settings,
   Square,
@@ -29,7 +31,14 @@ import { ConservatoryAudioRig } from './audio/droneMetronome';
 import { parseMusicXml, readMusicXmlFile } from './score/musicXmlParser';
 import { recalibrateAlignmentsAtMeasure } from './score/dtwAlignment';
 import { formatTime } from './audio/intonation';
-import { deleteTake, getAllTakes, saveTake, updateTake } from './storage/takeStore';
+import {
+  deleteTake,
+  getTakeById,
+  getTakeSummaries,
+  saveTake,
+  type TakeSummary,
+  updateTake,
+} from './storage/takeStore';
 import { OverviewScreen } from './components/OverviewScreen';
 import { PassagePracticeScreen } from './components/PassagePracticeScreen';
 import { ScoreSheet } from './components/ScoreSheet';
@@ -39,7 +48,8 @@ export function App() {
   const [referenceA4, setReferenceA4] = useState<ReferenceA4>(442);
   const [temperament, setTemperament] = useState<Temperament>('just');
 
-  const [takes, setTakes] = useState<SavedTake[]>([]);
+  // Lightweight summaries only (never keep past recording Blobs in RAM!)
+  const [takeSummaries, setTakeSummaries] = useState<TakeSummary[]>([]);
   const [activeTake, setActiveTake] = useState<SavedTake | null>(null);
   const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
   const [activeAudioBuffer, setActiveAudioBuffer] = useState<AudioBuffer | null>(null);
@@ -52,6 +62,10 @@ export function App() {
 
   // 2-Screen Flow: null = Screen 1 (整首體檢), PracticeMission = Screen 2 (練習段落 + PK)
   const [activeMission, setActiveMission] = useState<PracticeMission | null>(null);
+
+  // Single-source-of-truth Blob URL ref & async sequence guard (prevents premature revoke & races)
+  const activeUrlRef = useRef<string | null>(null);
+  const loadSeqRef = useRef<number>(0);
 
   // Header 1-click A4 reference tuning tone
   const tunerRigRef = useRef<ConservatoryAudioRig | null>(null);
@@ -77,23 +91,34 @@ export function App() {
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const scoreInputRef = useRef<HTMLInputElement | null>(null);
 
+  const replaceAudioUrl = (blob: Blob | null): string | null => {
+    const prev = activeUrlRef.current;
+    const next = blob ? URL.createObjectURL(blob) : null;
+    activeUrlRef.current = next;
+    setActiveAudioUrl(next);
+    if (prev) {
+      // Delay revoking previous URL slightly so unmounting audio elements don't throw mid-teardown
+      window.setTimeout(() => URL.revokeObjectURL(prev), 1500);
+    }
+    return next;
+  };
+
+  // Load ONLY lightweight summaries on startup (no auto-decoding heavy audio/SVG to prevent reload loops!)
   useEffect(() => {
     const rig = new ConservatoryAudioRig();
     tunerRigRef.current = rig;
 
-    getAllTakes()
-      .then(async (loaded) => {
-        setTakes(loaded);
-        const preferred = loaded.find((t) => t.source !== 'demo') ?? loaded[0];
-        if (preferred && preferred.analysis && Array.isArray(preferred.analysis.missions)) {
-          await activateTake(preferred);
-        }
-      })
+    getTakeSummaries()
+      .then((list) => setTakeSummaries(list))
       .catch((err) => console.error('IndexedDB load error:', err));
 
     return () => {
       rig.dispose();
       if (recTimerRef.current) clearInterval(recTimerRef.current);
+      if (activeUrlRef.current) {
+        URL.revokeObjectURL(activeUrlRef.current);
+        activeUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -108,12 +133,6 @@ export function App() {
       });
     }
   }, [a4ToneOn, referenceA4]);
-
-  useEffect(() => {
-    return () => {
-      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
-    };
-  }, [activeAudioUrl]);
 
   const toggleHeaderA4 = async () => {
     if (!tunerRigRef.current) return;
@@ -141,34 +160,56 @@ export function App() {
     }
   };
 
-  const activateTake = async (take: SavedTake) => {
-    setActiveTake(take);
-    setActiveMission(null);
-    setMode(take.mode);
-    setReferenceA4(take.analysis.referenceA4);
-    setTemperament(take.analysis.temperament);
-    setMeasureAlignments(take.analysis.measureAlignments ?? []);
-
-    if (take.scoreXml) {
-      try {
-        setParsedScore(parseMusicXml(take.scoreXml));
-        setScoreName(take.scoreName ?? '已載入樂譜');
-      } catch {
-        setParsedScore(null);
-      }
-    } else {
-      setParsedScore(null);
-      setScoreName(null);
+  const refreshSummaries = async () => {
+    try {
+      const list = await getTakeSummaries();
+      setTakeSummaries(list);
+    } catch {
+      // ignore
     }
+  };
 
-    if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
-    setActiveAudioUrl(URL.createObjectURL(take.audioBlob));
+  const activateTakeById = async (id: string) => {
+    const seq = ++loadSeqRef.current;
+    setErrorMsg(null);
+    setIsAnalyzing(true);
+    setProgressPct(35);
+    setProgressStage('正在載入已保存的練習錄音...');
 
     try {
+      const take = await getTakeById(id);
+      if (!take || seq !== loadSeqRef.current) return;
+
       const buf = await decodeBlob(take.audioBlob);
+      if (seq !== loadSeqRef.current) return;
+
+      setActiveTake(take);
+      setActiveMission(null);
+      setMode(take.mode);
+      setReferenceA4(take.analysis.referenceA4);
+      setTemperament(take.analysis.temperament);
+      setMeasureAlignments(take.analysis.measureAlignments ?? []);
       setActiveAudioBuffer(buf);
+      replaceAudioUrl(take.audioBlob);
+
+      if (take.scoreXml) {
+        try {
+          setParsedScore(parseMusicXml(take.scoreXml));
+          setScoreName(take.scoreName ?? '已載入樂譜');
+        } catch {
+          setParsedScore(null);
+        }
+      } else {
+        setParsedScore(null);
+        setScoreName(null);
+      }
     } catch (err) {
       console.error(err);
+      setErrorMsg('讀取歷史錄音失敗，請重新上傳音檔。');
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -180,6 +221,8 @@ export function App() {
     scoreObj?: ParsedScore | null;
     scoreLabel?: string | null;
   }) => {
+    if (isAnalyzing) return;
+    const seq = ++loadSeqRef.current;
     setErrorMsg(null);
     setIsAnalyzing(true);
     setProgressPct(4);
@@ -187,6 +230,8 @@ export function App() {
 
     try {
       const buf = await decodeBlob(params.blob);
+      if (seq !== loadSeqRef.current) return;
+
       const useMode = params.targetMode ?? mode;
       const useScore = params.scoreObj !== undefined ? params.scoreObj : parsedScore;
       const useScoreName = params.scoreLabel !== undefined ? params.scoreLabel : scoreName;
@@ -197,10 +242,13 @@ export function App() {
         temperament,
         parsedScore: useScore,
         onProgress: (pct, stage) => {
-          setProgressPct(pct);
-          setProgressStage(stage);
+          if (seq === loadSeqRef.current) {
+            setProgressPct(pct);
+            setProgressStage(stage);
+          }
         },
       });
+      if (seq !== loadSeqRef.current) return;
 
       const newTake: SavedTake = {
         id: `take-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -217,19 +265,20 @@ export function App() {
       };
 
       await saveTake(newTake);
-      setTakes((prev) => [newTake, ...prev]);
+      await refreshSummaries();
+
       setActiveTake(newTake);
       setActiveAudioBuffer(buf);
       setMeasureAlignments(analysis.measureAlignments);
       setActiveMission(null);
-
-      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
-      setActiveAudioUrl(URL.createObjectURL(params.blob));
+      replaceAudioUrl(params.blob);
     } catch (err) {
       console.error(err);
       setErrorMsg('音檔解碼失敗，請確認格式為 WAV / MP3 / M4A / OGG / WebM。');
     } finally {
-      setIsAnalyzing(false);
+      if (seq === loadSeqRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -293,7 +342,8 @@ export function App() {
     setParsedScore(parsed);
     setScoreName(filename);
 
-    if (activeTake && activeAudioBuffer) {
+    if (activeTake && activeAudioBuffer && !isAnalyzing) {
+      const seq = ++loadSeqRef.current;
       setIsAnalyzing(true);
       setProgressPct(15);
       setProgressStage('正在將錄音對齊至五線譜小節...');
@@ -304,10 +354,13 @@ export function App() {
           temperament,
           parsedScore: parsed,
           onProgress: (pct, stage) => {
-            setProgressPct(pct);
-            setProgressStage(stage);
+            if (seq === loadSeqRef.current) {
+              setProgressPct(pct);
+              setProgressStage(stage);
+            }
           },
         });
+        if (seq !== loadSeqRef.current) return;
         const updated: SavedTake = {
           ...activeTake,
           scoreXml: xml,
@@ -315,12 +368,11 @@ export function App() {
           analysis,
         };
         await updateTake(updated);
+        await refreshSummaries();
         setActiveTake(updated);
         setMeasureAlignments(analysis.measureAlignments);
-        setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setActiveMission(null);
       } finally {
-        setIsAnalyzing(false);
+        if (seq === loadSeqRef.current) setIsAnalyzing(false);
       }
     }
   };
@@ -375,10 +427,14 @@ export function App() {
     };
     await updateTake(updated);
     setActiveTake(updated);
-    setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
   };
 
-  const handleReanalyze = async (
+  /**
+   * Switching mode / A4 / temperament NEVER kicks the student out of Screen 2 (PassagePracticeScreen)!
+   * Inside a passage, it updates the live tuner/drone/UI instantaneously.
+   * On Screen 1 (overview), it gently re-analyzes only when no analysis is already running.
+   */
+  const handleSettingsChange = async (
     nextMode: AnalysisMode,
     nextA4: ReferenceA4,
     nextTemp: Temperament
@@ -387,7 +443,11 @@ export function App() {
     setReferenceA4(nextA4);
     setTemperament(nextTemp);
 
-    if (!activeTake || !activeAudioBuffer) return;
+    if (!activeTake || !activeAudioBuffer || activeMission !== null || isAnalyzing) {
+      return;
+    }
+
+    const seq = ++loadSeqRef.current;
     setIsAnalyzing(true);
     setProgressPct(15);
     setProgressStage('套用設定重新分析中...');
@@ -398,22 +458,24 @@ export function App() {
         temperament: nextTemp,
         parsedScore,
         onProgress: (pct, stage) => {
-          setProgressPct(pct);
-          setProgressStage(stage);
+          if (seq === loadSeqRef.current) {
+            setProgressPct(pct);
+            setProgressStage(stage);
+          }
         },
       });
+      if (seq !== loadSeqRef.current) return;
       const updated: SavedTake = {
         ...activeTake,
         mode: nextMode,
         analysis,
       };
       await updateTake(updated);
+      await refreshSummaries();
       setActiveTake(updated);
       setMeasureAlignments(analysis.measureAlignments);
-      setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      setActiveMission(null);
     } finally {
-      setIsAnalyzing(false);
+      if (seq === loadSeqRef.current) setIsAnalyzing(false);
     }
   };
 
@@ -425,24 +487,27 @@ export function App() {
     };
     await updateTake(updated);
     setActiveTake(updated);
-    setTakes((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
   };
 
   const handleDeleteTake = async (id: string) => {
     await deleteTake(id);
-    const remaining = takes.filter((t) => t.id !== id);
-    setTakes(remaining);
+    await refreshSummaries();
     if (activeTake?.id === id) {
-      if (remaining.length > 0 && remaining[0].analysis && Array.isArray(remaining[0].analysis.missions)) {
-        await activateTake(remaining[0]);
-      } else {
-        setActiveTake(null);
-        setActiveAudioBuffer(null);
-        setActiveAudioUrl(null);
-        setMeasureAlignments([]);
-        setActiveMission(null);
-      }
+      setActiveTake(null);
+      setActiveAudioBuffer(null);
+      setMeasureAlignments([]);
+      setActiveMission(null);
+      replaceAudioUrl(null);
     }
+  };
+
+  const handleReturnHome = () => {
+    loadSeqRef.current++;
+    setActiveTake(null);
+    setActiveAudioBuffer(null);
+    setMeasureAlignments([]);
+    setActiveMission(null);
+    replaceAudioUrl(null);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -458,18 +523,23 @@ export function App() {
     }
   };
 
+  const latestSummary = takeSummaries.find((t) => t.source !== 'demo') ?? takeSummaries[0] ?? null;
+
   return (
     <div
       className="min-h-screen bg-[#0b0e14] text-slate-100"
       onDragOver={(e) => {
         e.preventDefault();
-        setIsDragging(true);
+        if (!isDragging) setIsDragging(true);
       }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDragging(false);
+      }}
       onDrop={handleDrop}
     >
       {isDragging && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm pointer-events-none">
           <div className="rounded-3xl border-2 border-dashed border-amber-400 bg-amber-500/10 px-12 py-10 text-center">
             <Upload className="mx-auto h-12 w-12 text-amber-400" />
             <p className="mt-3 text-lg font-bold text-amber-200">
@@ -505,13 +575,8 @@ export function App() {
       {/* Clean Shared-Screen Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0d111a]/95 backdrop-blur-md no-print">
         <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
-          <button
-            onClick={() => {
-              setActiveTake(null);
-              setActiveMission(null);
-            }}
-            className="flex items-center gap-2.5 text-left cursor-pointer"
-          >
+          {/* Non-destructive brand header (never wipes active song on accidental tap!) */}
+          <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-md shadow-amber-500/20">
               <AudioLines className="h-5 w-5" />
             </div>
@@ -519,13 +584,13 @@ export function App() {
               <h1 className="text-base font-bold leading-tight text-white">StringLab 練琴室</h1>
               <p className="text-[11px] text-slate-400">整首體檢 · 4–8 小節精修 · 視覺 PK</p>
             </div>
-          </button>
+          </div>
 
           {/* Center: Mode Toggle + 1-Click A4=442Hz Reference Tuning */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-xl border border-slate-800 bg-[#090c13] p-1 text-xs">
               <button
-                onClick={() => handleReanalyze('ensemble', referenceA4, temperament)}
+                onClick={() => handleSettingsChange('ensemble', referenceA4, temperament)}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition cursor-pointer ${
                   mode === 'ensemble'
                     ? 'bg-amber-500 text-slate-950 shadow'
@@ -536,7 +601,7 @@ export function App() {
                 <span>團體排練</span>
               </button>
               <button
-                onClick={() => handleReanalyze('solo', referenceA4, temperament)}
+                onClick={() => handleSettingsChange('solo', referenceA4, temperament)}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition cursor-pointer ${
                   mode === 'solo'
                     ? 'bg-amber-500 text-slate-950 shadow'
@@ -562,12 +627,13 @@ export function App() {
             </button>
           </div>
 
-          {/* Right: Record + Upload Audio + Upload Score + History + Settings */}
+          {/* Right: Record + Upload Audio + Upload Score + Switch Song + History + Settings */}
           <div className="flex flex-wrap items-center gap-2">
             {!isRecordingMain ? (
               <button
                 onClick={handleStartMainRecord}
-                className="flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-rose-500/20 hover:bg-rose-400 cursor-pointer"
+                disabled={isAnalyzing}
+                className="flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-rose-500/20 hover:bg-rose-400 disabled:opacity-40 cursor-pointer"
               >
                 <Mic className="h-3.5 w-3.5" />
                 <span>錄製整首</span>
@@ -584,7 +650,8 @@ export function App() {
 
             <button
               onClick={() => audioInputRef.current?.click()}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-white cursor-pointer"
+              disabled={isAnalyzing}
+              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-white disabled:opacity-40 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
               <span>上傳錄音</span>
@@ -592,11 +659,23 @@ export function App() {
 
             <button
               onClick={() => scoreInputRef.current?.click()}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              disabled={isAnalyzing}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <FileMusic className="h-3.5 w-3.5 text-amber-400" />
               <span>{parsedScore ? '換樂譜' : '上傳樂譜'}</span>
             </button>
+
+            {activeTake && (
+              <button
+                onClick={handleReturnHome}
+                className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+                title="回首頁切換曲目"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>換曲目</span>
+              </button>
+            )}
 
             <button
               onClick={() => {
@@ -632,7 +711,7 @@ export function App() {
                   {([440, 442, 443] as ReferenceA4[]).map((hz) => (
                     <button
                       key={hz}
-                      onClick={() => handleReanalyze(mode, hz, temperament)}
+                      onClick={() => handleSettingsChange(mode, hz, temperament)}
                       className={`rounded-lg px-2.5 py-1 font-mono-num cursor-pointer ${
                         referenceA4 === hz
                           ? 'border border-amber-400/50 bg-amber-500/25 text-amber-200'
@@ -646,7 +725,7 @@ export function App() {
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-400">律制：</span>
                   <button
-                    onClick={() => handleReanalyze(mode, referenceA4, 'just')}
+                    onClick={() => handleSettingsChange(mode, referenceA4, 'just')}
                     className={`rounded-lg px-2.5 py-1 cursor-pointer ${
                       temperament === 'just'
                         ? 'border border-violet-400/50 bg-violet-500/25 text-violet-200'
@@ -656,7 +735,7 @@ export function App() {
                     純律
                   </button>
                   <button
-                    onClick={() => handleReanalyze(mode, referenceA4, 'equal')}
+                    onClick={() => handleSettingsChange(mode, referenceA4, 'equal')}
                     className={`rounded-lg px-2.5 py-1 cursor-pointer ${
                       temperament === 'equal'
                         ? 'border border-violet-400/50 bg-violet-500/25 text-violet-200'
@@ -713,13 +792,13 @@ export function App() {
           </div>
         )}
 
-        {/* History Drawer */}
+        {/* Lightweight History Drawer */}
         {showHistory && (
           <div className="border-t border-slate-800 bg-[#101522] px-4 py-3">
             <div className="mx-auto max-w-[1380px]">
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-200">
-                  錄音練習紀錄（共 {takes.length} 筆）
+                  錄音練習紀錄（共 {takeSummaries.length} 筆）
                 </span>
                 <button
                   onClick={() => setShowHistory(false)}
@@ -728,26 +807,25 @@ export function App() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              {takes.length === 0 ? (
+              {takeSummaries.length === 0 ? (
                 <p className="text-xs text-slate-500">尚無紀錄，錄製或上傳錄音後會自動保存。</p>
               ) : (
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                  {takes.slice(0, 6).map((t) => (
+                  {takeSummaries.slice(0, 6).map((t) => (
                     <div
                       key={t.id}
                       className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0b0f18] px-3 py-2 text-xs"
                     >
                       <button
                         onClick={async () => {
-                          await activateTake(t);
                           setShowHistory(false);
+                          await activateTakeById(t.id);
                         }}
                         className="flex-1 truncate text-left hover:text-amber-300 cursor-pointer"
                       >
                         <div className="truncate font-semibold text-slate-100">{t.name}</div>
                         <div className="font-mono-num text-[11px] text-slate-400">
-                          {t.analysis?.metrics?.overallScore ?? '-'} 分 ·{' '}
-                          {t.mode === 'ensemble' ? '團體' : '個人'}
+                          {t.overallScore} 分 · {t.mode === 'ensemble' ? '團體' : '個人'}
                         </div>
                       </button>
                       <button
@@ -814,9 +892,28 @@ export function App() {
           </div>
         )}
 
-        {/* Home Onboarding (Real Recording First) */}
+        {/* Home Screen (Never auto-loads heavy audio on cold start!) */}
         {!activeTake ? (
           <div className="space-y-5">
+            {latestSummary && (
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-5 py-3.5">
+                <div>
+                  <div className="text-xs font-semibold text-emerald-300">上次的練習紀錄</div>
+                  <div className="text-sm font-bold text-white">
+                    {latestSummary.name}（{latestSummary.overallScore} 分）
+                  </div>
+                </div>
+                <button
+                  onClick={() => activateTakeById(latestSummary.id)}
+                  disabled={isAnalyzing}
+                  className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>繼續上次練習</span>
+                </button>
+              </div>
+            )}
+
             <div className="mx-auto max-w-3xl rounded-3xl border border-slate-800 bg-gradient-to-b from-[#131926] to-[#0e131e] p-8 text-center shadow-2xl">
               <h2 className="text-2xl font-bold text-white">
                 錄下整首演奏，找出今天最該先修的 4–8 小節
@@ -829,7 +926,8 @@ export function App() {
                 {!isRecordingMain ? (
                   <button
                     onClick={handleStartMainRecord}
-                    className="flex items-center gap-2 rounded-2xl bg-rose-500 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-500/25 hover:bg-rose-400 cursor-pointer"
+                    disabled={isAnalyzing}
+                    className="flex items-center gap-2 rounded-2xl bg-rose-500 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-500/25 hover:bg-rose-400 disabled:opacity-40 cursor-pointer"
                   >
                     <Mic className="h-5 w-5" />
                     <span>{parsedScore ? '看下方樂譜開始錄整首' : '現場錄製整首（看呼吸起音）'}</span>
@@ -846,7 +944,8 @@ export function App() {
 
                 <button
                   onClick={() => audioInputRef.current?.click()}
-                  className="flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-400 cursor-pointer"
+                  disabled={isAnalyzing}
+                  className="flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
                 >
                   <Upload className="h-5 w-5" />
                   <span>上傳學生錄音檔（MP3 / WAV / M4A）</span>
@@ -900,6 +999,7 @@ export function App() {
                 </div>
                 <ScoreSheet
                   scoreXml={parsedScore.rawXml}
+                  totalMeasures={parsedScore.totalMeasures}
                   partNames={parsedScore.partNames}
                   selectedPartIndex={selectedPartIndex}
                   onSelectPart={setSelectedPartIndex}

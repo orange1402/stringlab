@@ -1,5 +1,15 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { SavedTake } from '../types/analysis';
+import { AnalysisMode, SavedTake } from '../types/analysis';
+
+export interface TakeSummary {
+  id: string;
+  name: string;
+  createdAt: number;
+  source: SavedTake['source'];
+  mode: AnalysisMode;
+  overallScore: number;
+  hasScore: boolean;
+}
 
 interface StringLabDB extends DBSchema {
   takes: {
@@ -33,10 +43,38 @@ export async function saveTake(take: SavedTake): Promise<void> {
   await db.put('takes', take);
 }
 
-export async function getAllTakes(): Promise<SavedTake[]> {
+/**
+ * Loads ONLY lightweight metadata summaries so past recordings' audio Blobs and 470KB XMLs
+ * do not stay resident in JS RAM.
+ */
+export async function getTakeSummaries(): Promise<TakeSummary[]> {
   const db = await getDb();
-  const all = await db.getAllFromIndex('takes', 'by-date');
-  return all.reverse(); // newest first
+  const tx = db.transaction('takes', 'readonly');
+  const idx = tx.store.index('by-date');
+  const summaries: TakeSummary[] = [];
+  let cursor = await idx.openCursor(null, 'prev');
+  while (cursor) {
+    const val = cursor.value;
+    if (val && val.analysis && Array.isArray(val.analysis.missions)) {
+      summaries.push({
+        id: val.id,
+        name: val.name,
+        createdAt: val.createdAt,
+        source: val.source,
+        mode: val.mode,
+        overallScore: val.analysis.metrics?.overallScore ?? 0,
+        hasScore: Boolean(val.scoreXml),
+      });
+    }
+    cursor = await cursor.continue();
+  }
+  await tx.done;
+  return summaries;
+}
+
+export async function getTakeById(id: string): Promise<SavedTake | undefined> {
+  const db = await getDb();
+  return db.get('takes', id);
 }
 
 export async function deleteTake(id: string): Promise<void> {
