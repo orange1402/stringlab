@@ -39,6 +39,7 @@ import { formatTime, NOTE_NAMES } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
 import { BeforeAfterComparePanel } from './BeforeAfterComparePanel';
 import { VisualPitchRhythmPanel } from './VisualPitchRhythmPanel';
+import { clearTransport, publishTransport } from './StickyTransportBar';
 
 interface PassagePracticeScreenProps {
   mode: AnalysisMode;
@@ -596,6 +597,101 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
     mission.startMeasure !== null && mission.endMeasure !== null
       ? `第 ${mission.startMeasure}–${mission.endMeasure} 小節`
       : `${formatTime(mission.start)}–${formatTime(mission.end)}`;
+
+  const currentPassageMeasure =
+    measureAlignments.find((a) => loopCurrentTime >= a.startTime && loopCurrentTime <= a.endTime)
+      ?.measureNumber ?? mission.startMeasure;
+
+  // Keep always-visible top sticky Play/Pause bar synchronized with passage loop/spot playback
+  const passageTransportRef = useRef({
+    toggleSticky: () => {
+      if (isSpotPlaying) {
+        stopAB();
+      } else {
+        toggleReplayLoop();
+      }
+    },
+    restartSticky: () => {
+      const wasPlaying = isLoopPlaying || isSpotPlaying;
+      stopAB();
+      overlayRef.current?.stop();
+      setIsLoopPlaying(false);
+      setLoopCurrentTime(mission.start);
+      if (wasPlaying) {
+        // Restart loop cleanly from passage start
+        window.setTimeout(() => {
+          if (isMountedRef.current) toggleReplayLoop();
+        }, 20);
+      }
+    },
+    seekSticky: (sec: number) => {
+      handleInspectSeek(sec, isLoopPlaying || isSpotPlaying);
+    },
+  });
+  passageTransportRef.current = {
+    toggleSticky: () => {
+      if (isSpotPlaying) {
+        stopAB();
+      } else {
+        toggleReplayLoop();
+      }
+    },
+    restartSticky: () => {
+      const wasPlaying = isLoopPlaying || isSpotPlaying;
+      stopAB();
+      overlayRef.current?.stop();
+      setIsLoopPlaying(false);
+      setLoopCurrentTime(mission.start);
+      if (wasPlaying) {
+        window.setTimeout(() => {
+          if (isMountedRef.current) {
+            const firstOnset = onsets.find((o) => o.time >= mission.start && o.time <= mission.start + 0.8);
+            const onsetOffset = firstOnset ? Math.max(0, firstOnset.time - mission.start) : 0;
+            overlayRef.current?.play({
+              start: mission.start,
+              end: mission.end,
+              bpm: metroBpm,
+              overlayClick,
+              firstOnsetOffsetSec: onsetOffset,
+            });
+            setIsLoopPlaying(true);
+          }
+        }, 20);
+      }
+    },
+    seekSticky: (sec: number) => {
+      handleInspectSeek(sec, isLoopPlaying || isSpotPlaying);
+    },
+  };
+
+  useEffect(() => {
+    publishTransport({
+      visible: true,
+      label: `段落循環 · ${rangeLabel}${overlayClick ? '（疊拍中）' : ''}`,
+      isPlaying: isLoopPlaying || isSpotPlaying,
+      currentTime: loopCurrentTime,
+      startTime: mission.start,
+      endTime: mission.end,
+      currentMeasure: currentPassageMeasure,
+      canSeek: true,
+      onTogglePlay: () => passageTransportRef.current.toggleSticky(),
+      onRestart: () => passageTransportRef.current.restartSticky(),
+      onSeek: (sec) => passageTransportRef.current.seekSticky(sec),
+    });
+  }, [
+    rangeLabel,
+    overlayClick,
+    isLoopPlaying,
+    isSpotPlaying,
+    loopCurrentTime,
+    mission.start,
+    mission.end,
+    currentPassageMeasure,
+  ]);
+
+  useEffect(() => {
+    return () => clearTransport();
+  }, []);
 
   const loopPct =
     mission.end > mission.start

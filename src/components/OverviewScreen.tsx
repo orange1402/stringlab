@@ -22,6 +22,7 @@ import {
 import { formatTime } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
 import { VisualPitchRhythmPanel } from './VisualPitchRhythmPanel';
+import { clearTransport, publishTransport } from './StickyTransportBar';
 
 interface OverviewScreenProps {
   audioUrl: string;
@@ -227,6 +228,30 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   const currentMeasure =
     measureAlignments.find((a) => currentTime >= a.startTime && currentTime <= a.endTime)
       ?.measureNumber ?? null;
+
+  // Keep always-visible top sticky Play/Pause bar synchronized with whole-piece player
+  const transportHandlersRef = useRef({ togglePlay, seekTo });
+  transportHandlersRef.current = { togglePlay, seekTo };
+
+  useEffect(() => {
+    publishTransport({
+      visible: true,
+      label: `整首播放 · ${takeName}`,
+      isPlaying,
+      currentTime,
+      startTime: 0,
+      endTime: analysis.metrics.duration,
+      currentMeasure,
+      canSeek: true,
+      onTogglePlay: () => transportHandlersRef.current.togglePlay(),
+      onRestart: () => transportHandlersRef.current.seekTo(0, false),
+      onSeek: (sec) => transportHandlersRef.current.seekTo(sec, false),
+    });
+  }, [takeName, isPlaying, currentTime, analysis.metrics.duration, currentMeasure]);
+
+  useEffect(() => {
+    return () => clearTransport();
+  }, []);
 
   const doneCount = analysis.missions.filter((m) => completedMissionIds.includes(m.id)).length;
 

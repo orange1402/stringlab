@@ -44,6 +44,7 @@ import {
 import { OverviewScreen } from './components/OverviewScreen';
 import { PassagePracticeScreen } from './components/PassagePracticeScreen';
 import { ScoreSheet } from './components/ScoreSheet';
+import { StickyTransportBar } from './components/StickyTransportBar';
 
 export function App() {
   const [mode, setMode] = useState<AnalysisMode>('ensemble');
@@ -883,6 +884,9 @@ export function App() {
             </div>
           </div>
         )}
+
+        {/* Always-Visible Pinned Play / Pause & Scrubber Strip */}
+        <StickyTransportBar />
       </header>
 
       {/* Main Content */}
