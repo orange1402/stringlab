@@ -38,6 +38,7 @@ import { analyzeAudioBuffer } from '../audio/analyzer';
 import { formatTime, NOTE_NAMES } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
 import { BeforeAfterComparePanel } from './BeforeAfterComparePanel';
+import { VisualPitchRhythmPanel } from './VisualPitchRhythmPanel';
 
 interface PassagePracticeScreenProps {
   mode: AnalysisMode;
@@ -128,8 +129,10 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
   const abAudioRef = useRef<HTMLAudioElement | null>(null);
   const abCtxRef = useRef<AudioContext | null>(null);
   const abSrcRef = useRef<AudioBufferSourceNode | null>(null);
+  const spotTimerRef = useRef<number | null>(null);
   const afterAudioUrlRef = useRef<string | null>(null);
   const isMountedRef = useRef<boolean>(true);
+  const [isSpotPlaying, setIsSpotPlaying] = useState(false);
 
   // Memoize ScoreSheet array props so React.memo prevents re-renders during tuner/metronome ticks
   const singleMissionList = useMemo(() => [mission], [mission]);
@@ -139,6 +142,11 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
   );
 
   const stopAB = () => {
+    if (spotTimerRef.current !== null) {
+      clearInterval(spotTimerRef.current);
+      spotTimerRef.current = null;
+    }
+    setIsSpotPlaying(false);
     if (abSrcRef.current) {
       try {
         abSrcRef.current.onended = null;
@@ -176,6 +184,10 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
       if (recTimerRef.current) {
         clearInterval(recTimerRef.current);
         recTimerRef.current = null;
+      }
+      if (spotTimerRef.current !== null) {
+        clearInterval(spotTimerRef.current);
+        spotTimerRef.current = null;
       }
       abortRecorder(mediaRecRef.current, recStreamRef.current);
       mediaRecRef.current = null;
@@ -526,6 +538,60 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
     setPlayingSlot(slot);
   };
 
+  // Click any red/blue point on the zoomed passage frequency/rhythm chart to hear that exact spot!
+  const handleInspectSeek = React.useCallback(
+    async (spotSec: number, autoPlay = true) => {
+      const clamped = Math.max(mission.start, Math.min(mission.end - 0.15, spotSec));
+      setLoopCurrentTime(clamped);
+      if (!autoPlay || !audioBuffer) return;
+
+      stopAB();
+      if (isLoopPlaying) {
+        overlayRef.current?.stop();
+        setIsLoopPlaying(false);
+      }
+
+      try {
+        if (!abCtxRef.current || abCtxRef.current.state === 'closed') {
+          abCtxRef.current = new AudioContext();
+        }
+        if (abCtxRef.current.state === 'suspended') {
+          await abCtxRef.current.resume();
+        }
+        const ctx = abCtxRef.current;
+        const dur = Math.max(0.4, Math.min(4.0, mission.end - clamped));
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuffer;
+        src.connect(ctx.destination);
+        const startCtx = ctx.currentTime;
+
+        src.onended = () => {
+          if (abSrcRef.current === src) {
+            abSrcRef.current = null;
+            if (spotTimerRef.current !== null) {
+              clearInterval(spotTimerRef.current);
+              spotTimerRef.current = null;
+            }
+            if (isMountedRef.current) setIsSpotPlaying(false);
+          }
+        };
+
+        src.start(0, clamped, dur);
+        abSrcRef.current = src;
+        setIsSpotPlaying(true);
+
+        spotTimerRef.current = window.setInterval(() => {
+          if (!isMountedRef.current) return;
+          const elapsed = Math.max(0, ctx.currentTime - startCtx);
+          setLoopCurrentTime(Math.min(mission.end, clamped + elapsed));
+        }, 100);
+      } catch {
+        // ignore audio decode/play error
+      }
+    },
+    [audioBuffer, isLoopPlaying, mission.start, mission.end]
+  );
+
   const rangeLabel =
     mission.startMeasure !== null && mission.endMeasure !== null
       ? `第 ${mission.startMeasure}–${mission.endMeasure} 小節`
@@ -624,13 +690,26 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
             missions={singleMissionList}
             completedMissionIds={completedIdsList}
             currentTime={loopCurrentTime}
-            isPlaying={isLoopPlaying}
+            isPlaying={isLoopPlaying || isSpotPlaying}
             fromMeasure={mission.startMeasure}
             toMeasure={mission.endMeasure}
             defaultZoom={selectedPartIndex === 'all' ? 0.88 : 1.18}
           />
         </div>
       )}
+
+      {/* Zoomed Passage Frequency & Rhythm Visual Comparator (Synced with Loop & Sheet Music!) */}
+      <VisualPitchRhythmPanel
+        analysis={beforeAnalysis}
+        measureAlignments={measureAlignments}
+        windowStart={mission.start}
+        windowEnd={mission.end}
+        currentTime={loopCurrentTime}
+        isPlaying={isLoopPlaying || isSpotPlaying}
+        title={`這段（${rangeLabel}）頻率與節奏放大檢視`}
+        subtitle="對照上方五線譜：紅點偏高、藍點偏低、橘點趕拍；點圖上任何偏差處立刻試聽該音"
+        onSeek={handleInspectSeek}
+      />
 
       {/* 3-Tool Focused Practice Deck */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

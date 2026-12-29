@@ -21,6 +21,7 @@ import {
 } from '../types/analysis';
 import { formatTime } from '../audio/intonation';
 import { ScoreSheet } from './ScoreSheet';
+import { VisualPitchRhythmPanel } from './VisualPitchRhythmPanel';
 
 interface OverviewScreenProps {
   audioUrl: string;
@@ -189,25 +190,28 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     }
   };
 
-  const seekTo = (sec: number, autoPlay = false) => {
-    const target = Math.max(0, Math.min(analysis.metrics.duration, sec));
-    setCurrentTime(target);
-    if (parsedScore && audioElRef.current) {
-      try {
-        audioElRef.current.currentTime = target;
-      } catch {
-        // ignore if metadata not yet loaded
+  const seekTo = React.useCallback(
+    (sec: number, autoPlay = false) => {
+      const target = Math.max(0, Math.min(analysis.metrics.duration, sec));
+      setCurrentTime(target);
+      if (parsedScore && audioElRef.current) {
+        try {
+          audioElRef.current.currentTime = target;
+        } catch {
+          // ignore if metadata not yet loaded
+        }
+        if (autoPlay) {
+          audioElRef.current.play().catch(() => setIsPlaying(false));
+        }
+      } else if (wsRef.current && wsReadyRef.current) {
+        wsRef.current.setTime(target);
+        if (autoPlay) {
+          wsRef.current.play().catch(() => setIsPlaying(false));
+        }
       }
-      if (autoPlay) {
-        audioElRef.current.play().catch(() => setIsPlaying(false));
-      }
-    } else if (wsRef.current && wsReadyRef.current) {
-      wsRef.current.setTime(target);
-      if (autoPlay) {
-        wsRef.current.play().catch(() => setIsPlaying(false));
-      }
-    }
-  };
+    },
+    [analysis.metrics.duration, parsedScore]
+  );
 
   const handleMeasureClick = (measureNumber: number, alignedTime: number) => {
     if (calibrateMode) {
@@ -475,6 +479,21 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Full-Piece Interactive Frequency (Pitch) & Rhythm (Timing) Visual Comparator */}
+      <VisualPitchRhythmPanel
+        analysis={analysis}
+        measureAlignments={measureAlignments}
+        missions={analysis.missions}
+        selectedMissionId={selectedMissionId}
+        windowStart={0}
+        windowEnd={analysis.metrics.duration}
+        currentTime={currentTime}
+        isPlaying={isPlaying}
+        title="整首頻率音準 × 節奏拍點 視覺化比對"
+        subtitle="一眼看懂哪幾小節偏高／偏低或趕拍／拖拍；滑鼠移過看實測 Hz 與拍點毫秒差，點一下立刻跳播試聽"
+        onSeek={seekTo}
+      />
     </div>
   );
 };

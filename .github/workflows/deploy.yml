@@ -2,7 +2,7 @@ name: Deploy StringLab to GitHub Pages
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'visualizer']
   workflow_dispatch:
 
 permissions:
@@ -18,23 +18,48 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout standard version (main)
         uses: actions/checkout@v4
+        with:
+          ref: main
+          path: v1
+
+      - name: Checkout visualizer version (visualizer)
+        uses: actions/checkout@v4
+        with:
+          ref: visualizer
+          path: v2
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: 'npm'
-      - name: Install dependencies
-        run: npm ci
-      - name: Build
-        run: npm run build
+          cache-dependency-path: v1/package-lock.json
+
+      - name: Build standard version -> ./site
+        working-directory: v1
+        run: |
+          npm ci
+          npm run build
+          mkdir -p ../site
+          cp -r dist/. ../site/
+
+      - name: Build visualizer version -> ./site/visualizer
+        working-directory: v2
+        run: |
+          npm ci
+          npm run build
+          mkdir -p ../site/visualizer
+          cp -r dist/. ../site/visualizer/
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: './dist'
+          path: './site'
 
   deploy:
     environment:

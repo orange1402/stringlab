@@ -247,10 +247,15 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = React.memo(({
 
   const activeAlign =
     measureAlignments.find((a) => currentTime >= a.startTime && currentTime <= a.endTime) ?? null;
+  const lastAutoMeasureRef = useRef<number | null>(null);
 
-  // Auto-flip score page smoothly when playback enters a different page
+  // Auto-flip score page smoothly whenever playhead OR timeline/chart scrub enters a different measure
+  // (manual Prev/Next page clicks stay put because activeAlign.measureNumber hasn't changed!)
   useEffect(() => {
-    if (!isPaginated || !isPlaying || !activeAlign) return;
+    if (!isPaginated || !activeAlign) return;
+    if (!isPlaying && currentTime <= 0.05) return;
+    if (lastAutoMeasureRef.current === activeAlign.measureNumber) return;
+    lastAutoMeasureRef.current = activeAlign.measureNumber;
     const targetPage = Math.max(
       0,
       Math.min(totalPages - 1, Math.floor((activeAlign.measureNumber - 1) / MEASURES_PER_PAGE))
@@ -258,7 +263,7 @@ export const ScoreSheet: React.FC<ScoreSheetProps> = React.memo(({
     if (targetPage !== pageIndex) {
       setPageIndex(targetPage);
     }
-  }, [activeAlign?.measureNumber, isPaginated, isPlaying, pageIndex, totalPages]);
+  }, [activeAlign?.measureNumber, isPaginated, isPlaying, currentTime, pageIndex, totalPages]);
 
   // Also jump to the page containing the selected mission card when user clicks a mission
   useEffect(() => {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   AudioLines,
   FileMusic,
   FolderOpen,
@@ -609,9 +610,22 @@ export function App() {
               <AudioLines className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold leading-tight text-white">StringLab 練琴室</h1>
-              <p className="text-[11px] text-slate-400">整首體檢 · 4–8 小節精修 · 視覺 PK</p>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-bold leading-tight text-white">StringLab 練琴室</h1>
+                <span className="rounded-md border border-cyan-400/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-cyan-300">
+                  Visualizer
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">頻率音準 × 節奏拍點視覺化比對版</p>
             </div>
+            <a
+              href={import.meta.env.PROD ? '../' : 'https://orange1402.github.io/stringlab/'}
+              className="ml-1 flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+              title="切換回原本的標準版網頁"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>標準版</span>
+            </a>
           </div>
 
           {/* Center: Mode Toggle + 1-Click A4=442Hz Reference Tuning */}

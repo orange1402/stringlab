@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AudioWaveform, Radio } from 'lucide-react';
+import { Activity, AudioWaveform, Crosshair, Radio } from 'lucide-react';
 import {
   AnalysisMode,
   AnalysisResult,
@@ -108,6 +108,7 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
 
   const [activeTab, setActiveTab] = useState<CompareTab>(initialTab);
   const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -164,7 +165,116 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
 
   const useCentPitchMode = mode === 'solo' || (beforePitch.length >= 10 && afterPitch.length >= 10);
 
-  // Summary stats for each tab
+  // Summary stats for each tab (including exact average beat timing error in ms!)
+  const rhythmSummary = useMemo(() => {
+    const beatPeriod = 60 / Math.max(48, targetBpm);
+    const avgErrMs = (onsets: OnsetEvent[], anchor: number) => {
+      if (onsets.length < 2) return null;
+      let sum = 0;
+      let cnt = 0;
+      for (const o of onsets) {
+        const rel = (o.time - anchor) / beatPeriod;
+        if (rel < -0.05) continue;
+        const nearest = Math.round(rel * 2) / 2;
+        sum += Math.abs((rel - nearest) * beatPeriod * 1000);
+        cnt++;
+      }
+      return cnt > 0 ? Math.round(sum / cnt) : null;
+    };
+    const bMs = avgErrMs(beforeOnsets, beforeOnsets[0]?.time ?? beforeStart);
+    const aMs = avgErrMs(afterOnsets, afterOnsets[0]?.time ?? 0);
+    return { bMs, aMs };
+  }, [beforeOnsets, afterOnsets, beforeStart, targetBpm]);
+
+  // Interactive hover comparison readout (Before vs After at same relative timeline ratio)
+  const hoverInfo = useMemo(() => {
+    if (hoverRatio === null) return null;
+    const pctLabel = `進度 ${Math.round(hoverRatio * 100)}%`;
+
+    if (activeTab === 'pitch') {
+      if (useCentPitchMode && beforePitch.length > 0 && afterPitch.length > 0) {
+        const bT = beforeStart + hoverRatio * Math.max(0.2, beforeEnd - beforeStart);
+        const aS = afterPitch[0]?.time ?? 0;
+        const aE = afterPitch[afterPitch.length - 1]?.time ?? afterAnalysis.metrics.duration;
+        const aT = aS + hoverRatio * Math.max(0.2, aE - aS);
+
+        const nearest = (arr: PitchFrame[], t: number) => {
+          let best = arr[0];
+          let d = Infinity;
+          for (const p of arr) {
+            const dist = Math.abs(p.time - t);
+            if (dist < d) {
+              d = dist;
+              best = p;
+            }
+          }
+          return d <= 0.6 ? best : null;
+        };
+
+        const bp = nearest(beforePitch, bT);
+        const ap = nearest(afterPitch, aT);
+        const fmtP = (p: PitchFrame | null) => {
+          if (!p || p.cents === null) return '—';
+          const c = p.cents;
+          const dir = Math.abs(c) <= 8 ? '準' : c > 0 ? '偏高' : '偏低';
+          return `${p.noteName ?? ''} ${p.freq ? `${p.freq.toFixed(0)}Hz ` : ''}(${c >= 0 ? '+' : ''}${c.toFixed(0)}c ${dir})`;
+        };
+        return `${pctLabel} ｜ 練習前：${fmtP(bp)}  →  練習後：${fmtP(ap)}`;
+      }
+      const bIdx = Math.min(beforeHarm.length - 1, Math.floor(hoverRatio * beforeHarm.length));
+      const aIdx = Math.min(afterHarm.length - 1, Math.floor(hoverRatio * afterHarm.length));
+      const bv = beforeHarm[bIdx]?.value;
+      const av = afterHarm[aIdx]?.value;
+      return `${pctLabel} ｜ 和聲純淨度：練習前 ${bv ? Math.round(bv) : '—'} 分 → 練習後 ${av ? Math.round(av) : '—'} 分`;
+    }
+
+    if (activeTab === 'rhythm') {
+      const beatPeriod = 60 / Math.max(48, targetBpm);
+      const bDur = Math.max(1, beforeEnd - beforeStart);
+      const aFirst = afterOnsets[0]?.time ?? 0;
+      const aLast = afterOnsets[afterOnsets.length - 1]?.time ?? afterAnalysis.metrics.duration;
+      const totalBeats = Math.max(4, Math.ceil(Math.max(bDur, Math.max(1, aLast - aFirst), beatPeriod * 4) / beatPeriod));
+      const targetBeat = hoverRatio * totalBeats;
+
+      const findBeatErr = (onsets: OnsetEvent[], anchor: number) => {
+        let bestErr: number | null = null;
+        let bestDist = 0.65;
+        for (const o of onsets) {
+          const bf = (o.time - anchor) / beatPeriod;
+          const dist = Math.abs(bf - targetBeat);
+          if (dist < bestDist) {
+            bestDist = dist;
+            const nearestSub = Math.round(bf * 2) / 2;
+            bestErr = (bf - nearestSub) * beatPeriod * 1000;
+          }
+        }
+        if (bestErr === null) return '—';
+        if (Math.abs(bestErr) <= 30) return `穩拍 (${Math.round(bestErr)}ms)`;
+        return bestErr < 0 ? `趕拍 ${Math.round(bestErr)}ms` : `拖拍 +${Math.round(bestErr)}ms`;
+      };
+
+      const bTxt = findBeatErr(beforeOnsets, beforeOnsets[0]?.time ?? beforeStart);
+      const aTxt = findBeatErr(afterOnsets, aFirst);
+      return `第 ${Math.max(1, Math.round(targetBeat + 1))} 拍附近 ｜ 練習前：${bTxt}  →  練習後：${aTxt}`;
+    }
+
+    return `${pctLabel} ｜ 上方（紅）：練習前強弱波形 · 下方（綠）：練習後強弱波形`;
+  }, [
+    hoverRatio,
+    activeTab,
+    useCentPitchMode,
+    beforePitch,
+    afterPitch,
+    beforeHarm,
+    afterHarm,
+    beforeOnsets,
+    afterOnsets,
+    beforeStart,
+    beforeEnd,
+    targetBpm,
+    afterAnalysis.metrics.duration,
+  ]);
+
   const pitchSummary = useMemo(() => {
     if (useCentPitchMode && beforePitch.length > 0 && afterPitch.length > 0) {
       const bAvg =
@@ -225,11 +335,15 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         const yOf = (c: number) =>
           padT + plotH * (0.5 - Math.max(-maxC, Math.min(maxC, c)) / (2 * maxC));
 
-        // Green ±8c conservatory safe band
+        // Sharp (>+8c) soft rose zone, ±8c conservatory safe band, Flat (<-8c) soft sky zone
         const yTop8 = yOf(8);
         const yBot8 = yOf(-8);
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.055)';
+        ctx.fillRect(padL, padT, plotW, yTop8 - padT);
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.15)';
         ctx.fillRect(padL, yTop8, plotW, yBot8 - yTop8);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.055)';
+        ctx.fillRect(padL, yBot8, plotW, padT + plotH - yBot8);
 
         // Horizontal guides
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
@@ -271,12 +385,14 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         ) => {
           if (frames.length < 2) return;
           const span = Math.max(0.2, tEnd - tStart);
+          const maxGapSec = Math.max(0.45, span * 0.08);
           ctx.save();
           ctx.strokeStyle = stroke;
           ctx.lineWidth = dashed ? 1.8 : 2.4;
           if (dashed) ctx.setLineDash([5, 4]);
           ctx.beginPath();
           let started = false;
+          let prevTime = -999;
           for (let i = 0; i < frames.length; i++) {
             const c = frames[i].cents;
             if (c === null) {
@@ -285,12 +401,13 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
             }
             const x = padL + Math.max(0, Math.min(1, (frames[i].time - tStart) / span)) * plotW;
             const y = yOf(c);
-            if (!started) {
+            if (!started || frames[i].time - prevTime > maxGapSec) {
               ctx.moveTo(x, y);
               started = true;
             } else {
               ctx.lineTo(x, y);
             }
+            prevTime = frames[i].time;
           }
           ctx.stroke();
           ctx.restore();
@@ -399,14 +516,21 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
           const errMs = Math.abs(errBeats * beatPeriod * 1000);
           const x = xOfBeat(beatFloat);
 
-          // Color by tightness to grid: emerald = tight, amber = slight drift, rose = rushing/dragging
-          const color =
-            errMs <= 32 ? (isAfter ? '#34d399' : '#6ee7b7') : errMs <= 65 ? '#f59e0b' : '#f43f5e';
+          // Unified color language: emerald = tight, orange = rushing (left), sky = dragging (right)
+          const isTight = errMs <= 30;
+          const isRush = errBeats < 0;
+          const color = isTight
+            ? isAfter
+              ? '#34d399'
+              : '#6ee7b7'
+            : isRush
+            ? '#fb923c'
+            : '#38bdf8';
 
-          // Tiny vertical connector to nearest grid line if drifted
-          if (errMs > 32) {
-            ctx.strokeStyle = `${color}66`;
-            ctx.lineWidth = 1.5;
+          // Horizontal drift connector to nearest grid line if off-beat
+          if (!isTight) {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.6;
             ctx.beginPath();
             ctx.moveTo(x, y);
             ctx.lineTo(xOfBeat(nearestSub), y);
@@ -528,9 +652,36 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         </div>
       </div>
 
-      {/* High-DPI Comparison Canvas */}
-      <div ref={canvasWrapRef} className="overflow-hidden rounded-xl border border-slate-800">
-        <canvas ref={canvasRef} className="block h-[178px] w-full" />
+      {/* Persistent Hover Comparison Readout (fixed height — zero layout jump!) */}
+      <div className="mb-2 flex min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-800 bg-[#080b12] px-2.5 py-1.5 font-mono-num text-[11px]">
+        <Crosshair className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <span className={`truncate ${hoverInfo ? 'text-amber-200' : 'text-slate-400'}`}>
+          {hoverInfo ?? '滑鼠移過或手指滑動圖表，即時比對練習前 vs 練習後的實測頻率與拍點毫秒差'}
+        </span>
+      </div>
+
+      {/* High-DPI Comparison Canvas with Interactive Hover Crosshair */}
+      <div
+        ref={canvasWrapRef}
+        className="relative overflow-hidden rounded-xl border border-slate-800 select-none"
+      >
+        <canvas
+          ref={canvasRef}
+          className="block h-[178px] w-full cursor-crosshair"
+          onPointerMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const plotW = Math.max(1, rect.width - 56 - 16);
+            const rel = (e.clientX - rect.left - 56) / plotW;
+            setHoverRatio(Math.max(0, Math.min(1, rel)));
+          }}
+          onPointerLeave={() => setHoverRatio(null)}
+        />
+        {hoverRatio !== null && containerWidth > 0 && (
+          <div
+            style={{ left: `${56 + hoverRatio * Math.max(1, containerWidth - 56 - 16)}px` }}
+            className="pointer-events-none absolute top-0 bottom-0 w-px bg-amber-300/70"
+          />
+        )}
       </div>
 
       {/* Plain-Language Takeaway Footer */}
@@ -538,15 +689,18 @@ export const BeforeAfterComparePanel: React.FC<BeforeAfterComparePanelProps> = R
         {activeTab === 'pitch' && (
           <>
             <span className="text-emerald-300 font-semibold">{pitchSummary.labelA}</span>
-            <span className="text-slate-400">{pitchSummary.labelB}</span>
+            <span className="text-slate-400">{pitchSummary.labelB}（滑鼠移過可比對前後 Hz）</span>
           </>
         )}
         {activeTab === 'rhythm' && (
           <>
             <span className="text-emerald-300 font-semibold">
+              {rhythmSummary.bMs !== null && rhythmSummary.aMs !== null
+                ? `平均拍點誤差：±${rhythmSummary.bMs}ms → ±${rhythmSummary.aMs}ms · `
+                : ''}
               速度漂移：±{beforeAnalysis.metrics.maxDriftPct}% → ±{afterAnalysis.metrics.maxDriftPct}% · 顆粒變異 CV：{beforeAnalysis.metrics.ioiEvennessCv}% → {afterAnalysis.metrics.ioiEvennessCv}%
             </span>
-            <span className="text-slate-400">綠點貼近垂直拍線＝穩拍；偏左＝趕拍、偏右＝拖拍</span>
+            <span className="text-slate-400">綠點貼線＝穩拍 · 橘點偏左＝趕拍 · 藍點偏右＝拖拍</span>
           </>
         )}
         {activeTab === 'waveform' && (

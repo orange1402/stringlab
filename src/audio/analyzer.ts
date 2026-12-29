@@ -774,7 +774,8 @@ export async function analyzeAudioBuffer(
 
     if (db > -42) {
       const [freq, clarity] = pitchDetector.findPitch(frameBuf, sampleRate);
-      if (freq >= 65 && freq <= 2800 && clarity >= 0.78) {
+      // Capture down to clarity 0.72 for richer visual frequency curves (scoring still enforces >=0.85)
+      if (freq >= 65 && freq <= 2800 && clarity >= 0.72) {
         rawPitchFreqs[f] = freq;
         rawPitchClarities[f] = clarity;
       }
@@ -1007,7 +1008,7 @@ export async function analyzeAudioBuffer(
     attackSeries,
     harmonicStabilitySeries,
     pitchSeries: pitchSeries.filter(
-      (_, idx) => idx % Math.max(1, Math.floor(pitchSeries.length / 700)) === 0
+      (_, idx) => idx % Math.max(1, Math.floor(pitchSeries.length / 1400)) === 0
     ),
     chromaFrames,
     onsets,
