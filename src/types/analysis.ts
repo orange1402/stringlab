@@ -54,6 +54,7 @@ export interface ScoreMeasure {
   localKeyRoot: string;
   localKeyLabel: string;
   dynamicMark: string | null;
+  expressionText?: string | null;
   expectedChroma: number[]; // length 12 normalized
   expectedMidis: number[];
   onsetBeats: number[]; // unique written note onset beat offsets inside this measure
@@ -97,6 +98,8 @@ export interface MeasureAlignment {
   beatsPerMeasure?: number;
   localKeyRoot?: string;
   localKeyLabel?: string;
+  dynamicMark?: string | null;
+  expressionText?: string | null;
   onsetBeats?: number[];
 }
 
@@ -150,6 +153,27 @@ export interface AnalysisMetrics {
   scores: DimensionScores;
 }
 
+export interface TrackedMacroBeat {
+  time: number; // acoustic beat timestamp (seconds)
+  measureNumber: number | null;
+  isDownbeat: boolean;
+  localBpm: number; // smooth phrase-level macro-beat BPM
+  expectedBpm: number; // expected macro-beat BPM (honoring mid-piece tempo changes)
+  driftPct: number; // % faster (+) or slower (-) than expected macro-beat BPM
+  errMs: number; // (actual IBI - expected beat period) in ms: negative = rushing, positive = dragging
+  hasExpr: boolean; // rit. / fermata / accel.
+}
+
+export interface MacroBeatTrack {
+  unit: 'quarter' | 'measure';
+  medianBpm: number;
+  steadyPct: number; // % of non-expressive macro-beats within steady tolerance
+  avgErrMs: number;
+  beats: TrackedMacroBeat[];
+  bpmSeries: TimePoint[];
+  driftPctSeries: TimePoint[];
+}
+
 export interface AnalysisResult {
   mode: AnalysisMode;
   referenceA4: ReferenceA4;
@@ -164,6 +188,10 @@ export interface AnalysisResult {
   chromaFrames: ChromaFrame[];
   onsets: OnsetEvent[];
   measureAlignments: MeasureAlignment[];
+  macroBeats?: {
+    quarter: MacroBeatTrack;
+    measure: MacroBeatTrack;
+  };
   missions: PracticeMission[];
 }
 

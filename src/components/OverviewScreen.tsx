@@ -274,16 +274,18 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
           </div>
         </div>
 
-        {[
-          { label: '節奏穩定', score: analysis.metrics.scores.tempo, bar: 'bg-amber-400', txt: 'text-amber-300' },
-          {
-            label: analysis.mode === 'solo' ? '音準精準度' : '和聲與音準',
-            score: analysis.metrics.scores.intonation,
-            bar: 'bg-violet-400',
-            txt: 'text-violet-300',
-          },
-          { label: '起音與顆粒', score: analysis.metrics.scores.articulation, bar: 'bg-emerald-400', txt: 'text-emerald-300' },
-        ].map((item) => (
+        {(analysis.mode === 'ensemble'
+          ? [
+              { label: '強弱表情', score: analysis.metrics.scores.dynamics, bar: 'bg-cyan-400', txt: 'text-cyan-300' },
+              { label: '大拍節奏', score: analysis.metrics.scores.tempo, bar: 'bg-amber-400', txt: 'text-amber-300' },
+              { label: '和聲乾淨度', score: analysis.metrics.scores.intonation, bar: 'bg-violet-400', txt: 'text-violet-300' },
+            ]
+          : [
+              { label: '音準精準度', score: analysis.metrics.scores.intonation, bar: 'bg-violet-400', txt: 'text-violet-300' },
+              { label: '大拍節奏', score: analysis.metrics.scores.tempo, bar: 'bg-amber-400', txt: 'text-amber-300' },
+              { label: '強弱表情', score: analysis.metrics.scores.dynamics, bar: 'bg-cyan-400', txt: 'text-cyan-300' },
+            ]
+        ).map((item) => (
           <div
             key={item.label}
             className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#111622] p-4"
@@ -504,7 +506,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         </div>
       </div>
 
-      {/* Full-Piece Interactive Frequency (Pitch) & Rhythm (Timing) Visual Comparator */}
+      {/* Full-Piece Interactive Visual Comparator (Ensemble: Dynamics × Macro-Beat | Solo: Pitch × Macro-Beat) */}
       <VisualPitchRhythmPanel
         analysis={analysis}
         measureAlignments={measureAlignments}
@@ -514,8 +516,12 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         windowEnd={analysis.metrics.duration}
         currentTime={currentTime}
         isPlaying={isPlaying}
-        title="整首頻率 × 節奏比對"
-        subtitle="滑過看數值，點偏差處直接跳播"
+        title={analysis.mode === 'ensemble' ? '整首強弱表情 × 大拍節奏' : '整首頻率音準 × 大拍節奏'}
+        subtitle={
+          analysis.mode === 'ensemble'
+            ? '看樂句強弱起伏與大拍趕拖，點問題處直接跳播'
+            : '滑過看數值，點偏差處直接跳播'
+        }
         onSeek={seekTo}
       />
     </div>

@@ -794,7 +794,7 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
         </div>
       )}
 
-      {/* Zoomed Passage Frequency & Rhythm Visual Comparator (Synced with Loop & Sheet Music!) */}
+      {/* Zoomed Passage Visual Comparator (Synced with Loop & Sheet Music!) */}
       <VisualPitchRhythmPanel
         analysis={beforeAnalysis}
         measureAlignments={measureAlignments}
@@ -802,8 +802,16 @@ export const PassagePracticeScreen: React.FC<PassagePracticeScreenProps> = ({
         windowEnd={mission.end}
         currentTime={loopCurrentTime}
         isPlaying={isLoopPlaying || isSpotPlaying}
-        title={`${rangeLabel} 頻率 × 節奏檢視`}
-        subtitle="紅偏高 · 藍偏低 · 橘趕拍，點圖直接試聽"
+        title={
+          beforeAnalysis.mode === 'ensemble'
+            ? `${rangeLabel} 強弱表情 × 大拍檢視`
+            : `${rangeLabel} 頻率音準 × 大拍檢視`
+        }
+        subtitle={
+          beforeAnalysis.mode === 'ensemble'
+            ? '橘強 · 藍弱 · 綠穩大拍，點圖直接試聽'
+            : '紅偏高 · 藍偏低 · 橘趕拍，點圖直接試聽'
+        }
         onSeek={handleInspectSeek}
       />
 

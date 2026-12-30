@@ -15,6 +15,7 @@ import {
 } from '../types/analysis';
 import { estimateKeyFromChroma, formatTime, freqToPitchInfo } from './intonation';
 import { alignScoreToAudio } from '../score/dtwAlignment';
+import { trackMacroBeats } from './macroBeatTracker';
 
 export interface AnalyzeOptions {
   mode: AnalysisMode;
@@ -493,24 +494,20 @@ function buildPracticeMissions(params: {
         });
       }
     } else {
+      // In ensemble mode, a single mic cannot attribute single-note sharp/flat cents to one specific player;
+      // evaluate overall chord blend / harmonic purity instead!
       const segHarm = harmonicStabilitySeries.filter((p) => p.time >= w.start && p.time <= w.end);
       const avgHarm = segHarm.length > 0 ? mean(segHarm.map((p) => p.value)) : 78;
       const avgMatch =
         w.measures.length > 0 ? mean(w.measures.map((m) => m.pitchMatchScore)) : 80;
       const combined = avgHarm * 0.65 + avgMatch * 0.35;
 
-      if (combined < 79 || (absCentsAvg !== null && absCentsAvg >= 13)) {
-        const pitchDirHint =
-          signedCentsAvg !== null && Math.abs(signedCentsAvg) >= 5
-            ? signedCentsAvg > 0
-              ? `（高聲部偏高 +${Math.round(signedCentsAvg)}c）`
-              : `（高聲部偏低 ${Math.round(signedCentsAvg)}c）`
-            : '';
+      if (combined < 75) {
         const baseScore = clamp(Math.round(combined), 48, 84);
         candidates.push({
           start: w.start,
           end: w.end,
-          priority: (85 - combined) * 4.5 + (absCentsAvg ? absCentsAvg * 1.2 : 0),
+          priority: (82 - combined) * 4.2,
           mission: {
             id: `mission-harmonic-${w.start.toFixed(1)}`,
             start: Number(w.start.toFixed(1)),
@@ -518,9 +515,9 @@ function buildPracticeMissions(params: {
             startMeasure: w.startMeasure,
             endMeasure: w.endMeasure,
             category: 'intonation',
-            severity: combined < 68 ? 'high' : 'medium',
-            title: `和聲／音準需微調${pitchDirHint}`,
-            reason: `這段和弦堆疊時泛音略顯毛躁${pitchDirHint}，通常是三度或高把位音高尚未完全貼合。`,
+            severity: combined < 66 ? 'high' : 'medium',
+            title: '整體和聲略毛躁／聲部未貼合',
+            reason: '這段四部和弦堆疊時泛音共鳴略顯分散，建議放慢定格逐聲部聽共鳴。',
             practiceTip:
               '拉到問題和弦處直接定格停 3 秒！打開主音持續音，由大提琴往上逐聲部關揉弦疊入對齊。',
             drillSteps: [
@@ -550,7 +547,8 @@ function buildPracticeMissions(params: {
 
     if (fastIois.length >= 5) {
       const cv = stdDev(fastIois) / Math.max(0.01, mean(fastIois));
-      if (cv >= 0.15 || avgAttack < 52) {
+      const cvThresh = mode === 'ensemble' ? 0.21 : 0.15;
+      if (cv >= cvThresh || avgAttack < 48) {
         const baseScore = clamp(Math.round(92 - cv * 140), 46, 85);
         candidates.push({
           start: w.start,
@@ -706,6 +704,7 @@ export async function analyzeAudioBuffer(
 
   const rmsDbArr = new Float32Array(numFrames);
   const fluxArr = new Float32Array(numFrames);
+  const macroFluxArr = new Float32Array(numFrames);
   const flatnessArr = new Float32Array(numFrames);
   const harmonicPromArr = new Float32Array(numFrames);
   const rawPitchFreqs = new Float32Array(numFrames);
@@ -751,6 +750,16 @@ export async function analyzeAudioBuffer(
           if (diff > 0) flux += diff;
         }
         fluxArr[f] = flux / limit;
+
+        // Low-mid spectral flux (45Hz..2100Hz) + positive energy slope for macro-beat downbeat tracking
+        let lowFlux = 0;
+        const lowLim = Math.min(spec.length, 96);
+        for (let k = 2; k < lowLim; k++) {
+          const diff = spec[k] - prevSpec[k];
+          if (diff > 0) lowFlux += diff;
+        }
+        const dbRise = f > 0 ? Math.max(0, rmsDbArr[f] - rmsDbArr[f - 1]) / 12 : 0;
+        macroFluxArr[f] = (lowFlux / lowLim) * 0.65 + dbRise * 0.35;
       }
 
       const bins = Math.min(spec.length, 320);
@@ -874,6 +883,65 @@ export async function analyzeAudioBuffer(
     await new Promise((r) => setTimeout(r, 0));
     measureAlignments = alignScoreToAudio(parsedScore, chromaFrames, [], mode);
   }
+
+  // Step 1b: Track TRUE Acoustic Macro-Beats (Ellis DP Beat Tracker) for BOTH quarter-note ("每拍 ♩")
+  // and measure-level ("每小節") pulses — decoupled from DTW barline jitter & 16th-note blur!
+  onProgress?.(86, '追蹤大拍節奏脈動...');
+  await new Promise((r) => setTimeout(r, 0));
+  const macroBeats = trackMacroBeats({
+    macroFlux: macroFluxArr,
+    rmsDb: rmsDbArr,
+    hopSec,
+    noiseFloorDb,
+    fallbackGlobalBpm: medianBpm,
+    measureAlignments,
+    parsedScore,
+    isEnsemble: mode === 'ensemble',
+  });
+
+  // Replace DTW bar-length BPM jitter on measureAlignments with TRUE tracked macro-beat BPM & drift!
+  if (measureAlignments.length > 0 && macroBeats.quarter.beats.length >= 6) {
+    const qBeats = macroBeats.quarter.beats;
+    let bPtr = 0;
+    measureAlignments = measureAlignments.map((ma) => {
+      while (bPtr < qBeats.length && qBeats[bPtr].time < ma.startTime - 0.15) bPtr++;
+      let k = bPtr;
+      let sumBpm = 0;
+      let sumExp = 0;
+      let sumDrift = 0;
+      let cnt = 0;
+      while (k < qBeats.length && qBeats[k].time <= ma.endTime + 0.15) {
+        sumBpm += qBeats[k].localBpm;
+        sumExp += qBeats[k].expectedBpm;
+        sumDrift += qBeats[k].driftPct;
+        cnt++;
+        k++;
+      }
+      if (cnt > 0 && !ma.hasRit && !ma.hasAccel) {
+        return {
+          ...ma,
+          actualBpm: Number((sumBpm / cnt).toFixed(1)),
+          expectedBpm: Number((sumExp / cnt).toFixed(1)),
+          tempoDriftPct: Number((sumDrift / cnt).toFixed(1)),
+        };
+      }
+      return ma;
+    });
+  }
+
+  // Use true macro-beat series as canonical bpmSeries & driftPctSeries when available
+  const effectiveBpmSeries =
+    macroBeats.quarter.bpmSeries.length >= 6 ? macroBeats.quarter.bpmSeries : bpmSeries;
+  const effectiveDriftSeries =
+    macroBeats.quarter.driftPctSeries.length >= 6 ? macroBeats.quarter.driftPctSeries : driftPctSeries;
+  const effectiveMedianBpm =
+    macroBeats.quarter.beats.length >= 6 ? macroBeats.quarter.medianBpm : medianBpm;
+  const effectiveBpmSd =
+    effectiveBpmSeries.length > 1 ? stdDev(effectiveBpmSeries.map((p) => p.value)) : bpmSd;
+  const effectiveMaxDrift =
+    effectiveDriftSeries.length > 0
+      ? Math.max(...effectiveDriftSeries.map((p) => Math.abs(p.value)))
+      : maxDriftPct;
 
   // Prebuild expected pitch-class lookup per aligned measure to reject polyphonic sub-harmonic glitches
   const measureExpectedPcs: Set<number>[] = parsedScore
@@ -1002,7 +1070,11 @@ export async function analyzeAudioBuffer(
 
   // Tempo score respects rit., accel., fermatas, and mid-piece written tempo changes!
   const audioTempoScore = clamp(
-    Math.round(100 - (bpmSd / Math.max(40, medianBpm)) * 360 - Math.max(0, maxDriftPct - 4.0) * 1.1),
+    Math.round(
+      100 -
+        (effectiveBpmSd / Math.max(40, effectiveMedianBpm)) * 340 -
+        Math.max(0, effectiveMaxDrift - 4.0) * 1.0
+    ),
     48,
     98
   );
@@ -1017,8 +1089,6 @@ export async function analyzeAudioBuffer(
     }
     if (phraseDrifts.length > 0) {
       const scoreAlignedTempo = clamp(Math.round(97 - mean(phraseDrifts) * 2.8), 48, 98);
-      // When the score itself has written mid-piece tempo changes or accel., trust score-aligned tempo
-      // directly so score-blind global BPM standard deviation never penalizes intentional tempo changes!
       const hasWrittenTempoShifts =
         parsedScore !== null &&
         parsedScore !== undefined &&
@@ -1026,7 +1096,7 @@ export async function analyzeAudioBuffer(
           parsedScore.measures.some((m) => m.hasAccel));
       tempoScore = hasWrittenTempoShifts
         ? scoreAlignedTempo
-        : Math.round(scoreAlignedTempo * 0.65 + audioTempoScore * 0.35);
+        : Math.round(scoreAlignedTempo * 0.75 + audioTempoScore * 0.25);
     }
   }
 
@@ -1047,15 +1117,15 @@ export async function analyzeAudioBuffer(
   onProgress?.(94, '整理今天必練的 3 個重點段落...');
   await new Promise((r) => setTimeout(r, 0));
 
-  const rmsDbSeries = downsampleSeries(rawRmsSeries, 400);
-  const harmonicStabilitySeries = downsampleSeries(rawHarmSeries, 320);
+  const rmsDbSeries = downsampleSeries(rawRmsSeries, 1000);
+  const harmonicStabilitySeries = downsampleSeries(rawHarmSeries, 360);
 
   const missions = buildPracticeMissions({
     mode,
     duration,
-    medianBpm,
+    medianBpm: effectiveMedianBpm,
     estimatedRoot,
-    driftPctSeries,
+    driftPctSeries: effectiveDriftSeries,
     rmsDbSeries,
     attackSeries,
     harmonicStabilitySeries,
@@ -1074,9 +1144,9 @@ export async function analyzeAudioBuffer(
     metrics: {
       duration: Number(duration.toFixed(2)),
       activeDuration: Number(activeDuration.toFixed(2)),
-      medianBpm: Number(medianBpm.toFixed(1)),
-      bpmSd: Number(bpmSd.toFixed(2)),
-      maxDriftPct: Number(maxDriftPct.toFixed(1)),
+      medianBpm: Number(effectiveMedianBpm.toFixed(1)),
+      bpmSd: Number(effectiveBpmSd.toFixed(2)),
+      maxDriftPct: Number(effectiveMaxDrift.toFixed(1)),
       dynamicRangeDb: Number(dynamicRangeDb.toFixed(1)),
       avgRmsDb: Number(avgRmsDb.toFixed(1)),
       bowSteadinessScore,
@@ -1095,8 +1165,8 @@ export async function analyzeAudioBuffer(
         intonation: intonationScore,
       },
     },
-    bpmSeries,
-    driftPctSeries,
+    bpmSeries: effectiveBpmSeries,
+    driftPctSeries: effectiveDriftSeries,
     rmsDbSeries,
     attackSeries,
     harmonicStabilitySeries,
@@ -1106,6 +1176,7 @@ export async function analyzeAudioBuffer(
     chromaFrames,
     onsets,
     measureAlignments,
+    macroBeats,
     missions,
   };
 }
