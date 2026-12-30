@@ -100,6 +100,7 @@ export function parseMusicXml(rawXml: string): ParsedScore {
     keyFifths?: number;
     keyMode?: 'major' | 'minor';
     dynamicMark: string | null;
+    expressionText: string | null;
     chromaAccum: number[];
     midis: Set<number>;
     onsetBeatsSet: Set<number>;
@@ -177,9 +178,26 @@ export function parseMusicXml(rawXml: string): ParsedScore {
         wordsText
       ) && idx > 0;
 
-    // Check dynamics
+    // Check dynamics (<dynamics> + <wedge type="crescendo|diminuendo">) and Expression / Tempo Terms
     const dynChild = mEl.querySelector('direction-type > dynamics')?.firstElementChild;
-    const dynamicMark = dynChild ? dynChild.tagName.toLowerCase() : null;
+    const wedgeType = mEl.querySelector('direction-type > wedge')?.getAttribute('type')?.toLowerCase();
+    const dynamicMark = dynChild
+      ? dynChild.tagName.toLowerCase()
+      : wedgeType === 'crescendo'
+      ? 'cresc.'
+      : wedgeType === 'diminuendo'
+      ? 'dim.'
+      : null;
+
+    const rawExprWords = Array.from(mEl.querySelectorAll('direction-type > words'))
+      .map((w) => w.textContent?.trim() ?? '')
+      .filter((t) => t.length > 0 && t.length <= 28);
+    const exprMatch = rawExprWords.find((t) =>
+      /\b(presto|allegro|andante|adagio|moderato|vivace|largo|rit|rall|accel|stringendo|a tempo|poco|dolce|espress|cresc|dim|scherz|cantabile|marcato|legato|subito|piu mosso|più mosso|meno mosso)\b/i.test(
+        t
+      )
+    );
+    const expressionText = exprMatch ?? (mEl.querySelector('notations > fermata') ? 'fermata' : null);
 
     const meta: MeasureMeta = {
       measureNumber,
@@ -193,6 +211,7 @@ export function parseMusicXml(rawXml: string): ParsedScore {
       keyFifths: currentKeyFifths,
       keyMode: currentKeyMode,
       dynamicMark,
+      expressionText,
       chromaAccum: new Array(12).fill(0),
       midis: new Set<number>(),
       onsetBeatsSet: new Set<number>(),
@@ -394,6 +413,7 @@ export function parseMusicXml(rawXml: string): ParsedScore {
       localKeyRoot,
       localKeyLabel,
       dynamicMark: m.dynamicMark,
+      expressionText: m.expressionText,
       expectedChroma: normalizeChroma(m.chromaAccum),
       expectedMidis: Array.from(m.midis).sort((a, b) => a - b),
       onsetBeats: Array.from(m.onsetBeatsSet).sort((a, b) => a - b),

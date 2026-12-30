@@ -330,6 +330,8 @@ export function alignScoreToAudio(
         beatsPerMeasure: m.beatsPerMeasure,
         localKeyRoot: m.localKeyRoot,
         localKeyLabel: m.localKeyLabel,
+        dynamicMark: m.dynamicMark,
+        expressionText: m.expressionText ?? null,
         onsetBeats: m.onsetBeats,
       };
     });
@@ -437,30 +439,30 @@ export function alignScoreToAudio(
     };
   });
 
-  // Compute smooth local 3-measure BPM normalized by written tempo ratio (honors mid-piece tempo changes + rit./accel.!)
+  // Compute smooth phrase-level macro-beat BPM (3 bars on short pieces, 4 bars on long works >= 16 bars)
+  // so single-bar bow changes never trigger false rushing/dragging while real phrase tempo drift stands out cleanly!
   const baseScoreTempo = Math.max(40, score.defaultTempoBpm || 120);
+  const usePhrase4 = rawMeasures.length >= 16;
   const localBpms = rawMeasures.map((rm, idx) => {
     const isExpr = rm.m.hasRit || rm.m.hasAccel;
     if (isExpr) {
       return (rm.m.beatsPerMeasure / Math.max(0.3, rm.endTime - rm.startTime)) * 60;
     }
+    const canInclude = (k: number) =>
+      k >= 0 &&
+      k < rawMeasures.length &&
+      !rawMeasures[k].m.hasRit &&
+      !rawMeasures[k].m.hasAccel &&
+      Math.abs(rawMeasures[k].m.tempoBpm - rm.m.tempoBpm) < 2;
+
     let sIdx = idx;
     let eIdx = idx;
-    if (
-      idx > 0 &&
-      !rawMeasures[idx - 1].m.hasRit &&
-      !rawMeasures[idx - 1].m.hasAccel &&
-      Math.abs(rawMeasures[idx - 1].m.tempoBpm - rm.m.tempoBpm) < 2
-    ) {
-      sIdx = idx - 1;
-    }
-    if (
-      idx < rawMeasures.length - 1 &&
-      !rawMeasures[idx + 1].m.hasRit &&
-      !rawMeasures[idx + 1].m.hasAccel &&
-      Math.abs(rawMeasures[idx + 1].m.tempoBpm - rm.m.tempoBpm) < 2
-    ) {
-      eIdx = idx + 1;
+    if (canInclude(idx - 1)) sIdx = idx - 1;
+    if (canInclude(idx + 1)) eIdx = idx + 1;
+    if (usePhrase4 && eIdx === idx + 1 && canInclude(idx + 2)) {
+      eIdx = idx + 2;
+    } else if (usePhrase4 && sIdx === idx - 1 && canInclude(idx - 2)) {
+      sIdx = idx - 2;
     }
     let totalBeats = 0;
     for (let k = sIdx; k <= eIdx; k++) totalBeats += rawMeasures[k].m.beatsPerMeasure;
@@ -531,6 +533,8 @@ export function alignScoreToAudio(
       beatsPerMeasure: m.beatsPerMeasure,
       localKeyRoot: m.localKeyRoot,
       localKeyLabel: m.localKeyLabel,
+      dynamicMark: m.dynamicMark,
+      expressionText: m.expressionText ?? null,
       onsetBeats: m.onsetBeats,
     };
   });
